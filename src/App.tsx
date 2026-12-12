@@ -19,7 +19,7 @@ export function App() {
   const result = useStore(s => s.result);
   const busy = useStore(s => s.generating || s.importing);
   const layout = useMemo(() => result ? printLayout(result.base, result.lid, axis) : null, [result, axis]);
-  const projectReady = useProjectPersistence();
+  const { ready: projectReady, autosave } = useProjectPersistence();
   const items = useStore((s) => s.items);
   const params = useStore((s) => s.params);
   const cutouts = useStore((s) => s.cutouts);
@@ -52,7 +52,7 @@ export function App() {
               position: it.position,
               rotation: it.rotation,
               aabb: it.mesh.aabb,
-              parts: it.mesh.parts,
+              parts: it.mesh.parts.length ? it.mesh.parts : [it.mesh],
               meshVersion: it.meshVersion,
               flushFace: it.flushFace,
               fitClearance: it.fitClearance,
@@ -90,7 +90,7 @@ export function App() {
 
   return (
     <div className={focus ? "app-shell focused" : "app-shell"}>
-      <ProjectControls focus={focus} toggleFocus={() => setFocus(v => !v)} />
+      <ProjectControls autosave={autosave} focus={focus} toggleFocus={() => setFocus(v => !v)} />
       <div className="viewer-pane">
         <Viewer layout={layout} />
         {projectReady && items.length === 0 && <FileDrop />}

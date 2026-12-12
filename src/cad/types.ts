@@ -63,6 +63,8 @@ export const defaultParams: EnclosureParams = {
 export type FaceAxis = "+x" | "-x" | "+y" | "-y" | "+z" | "-z";
 
 export interface Cutout {
+  radius?: number;
+  link?: { itemId: string; solid: number; gap: number };
   id: string;
   face: FaceAxis;
   /** Center position in face-local UV (mm, origin at face AABB min). */
@@ -132,8 +134,9 @@ export type Primitive =
   | { kind: "box"; size: Vec3 }
   | { kind: "cylinder"; axis: CylinderAxis; radius: number; height: number };
 
-/** Four hole centers in the part's local XY plane, relative to its bounding box center. */
+/** Hole centers in the part's local XY plane, relative to its bounding box center. */
 export interface MountPattern {
+  posts?: [number, number][];
   pitchX: number;
   pitchY: number;
   offsetX: number;
@@ -216,6 +219,7 @@ export interface DesignCheck {
 }
 
 export interface GenerateResult {
+  linkedOpenings?: Cutout[];
   warnings?: DesignCheck[];
   collisions?: { a: string; b: string; approximate: boolean }[];
   base: MeshData;

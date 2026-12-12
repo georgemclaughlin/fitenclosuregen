@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { encodeProject, projectFilename, readProjectFile } from "../project/format";
 import { captureProjectSnapshot, useStore } from "../state/store";
 
-export function ProjectControls({ focus, toggleFocus }: { focus: boolean; toggleFocus: () => void }) {
+export function ProjectControls({ autosave, focus, toggleFocus }: { autosave: string; focus: boolean; toggleFocus: () => void }) {
   const checks = useDesignChecks();
   const generating = useStore(s => s.generating);
   const result = useStore(s => s.result);
@@ -22,7 +22,12 @@ export function ProjectControls({ focus, toggleFocus }: { focus: boolean; toggle
   const canRedo = useStore((state) => state.canRedo);
   const setError = useStore((state) => state.setError);
   const fileRef = useRef<HTMLInputElement>(null);
-  const [status, setStatus] = useState("Autosaves locally");
+  const [status, setStatus] = useState("");
+  useEffect(() => {
+    if (!status) return;
+    const timer = window.setTimeout(() => setStatus(""), 3500);
+    return () => window.clearTimeout(timer);
+  }, [status]);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -95,7 +100,7 @@ export function ProjectControls({ focus, toggleFocus }: { focus: boolean; toggle
       <div className="project-title">
         <input aria-label="Project name" value={projectName} maxLength={120}
           onChange={event => setProjectName(event.target.value)} />
-        <div role="status" title={status}>{status}</div>
+        <div role="status" title={autosave}>{status || autosave}</div>
       </div>
       <div className="project-actions">
         <button onClick={startNew}>New</button>

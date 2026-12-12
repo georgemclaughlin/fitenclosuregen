@@ -1,3 +1,4 @@
+import { useOpenings } from "./useOpenings";
 import type { DesignCheck } from "../cad/types";
 import { useMemo } from "react";
 import { cutoutWarning } from "../cad/cutoutEdit";
@@ -6,7 +7,7 @@ import { useStore } from "../state/store";
 export function useDesignChecks() {
   const result = useStore(s => s.result);
   const items = useStore(s => s.items);
-  const cutouts = useStore(s => s.cutouts);
+  const cutouts = useOpenings();
   const busy = useStore(s => s.generating || s.importing);
   return useMemo(() => {
     if (!result || busy) return [];

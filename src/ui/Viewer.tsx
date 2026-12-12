@@ -1,3 +1,4 @@
+import { useOpenings } from "./useOpenings";
 import { CutoutEditor, FaceCamera } from "./CutoutEditor";
 import { SnapStep } from "./SnapStep";
 import { PartHandles, type HandleMode } from "./PartHandles";
@@ -13,7 +14,7 @@ import * as THREE from "three";
 import { useStore, type ConnectionPickPoint } from "../state/store";
 import { itemLocalAabb, itemWorldAabb } from "../cad/layout";
 import { explodedLayout } from "../cad/inspection";
-import { CheckHighlight, MeasureReadout, Ruler, surfacePoint } from "./Inspection";
+import { CheckHighlight, MeasureReadout, Ruler, SavedRulers, surfacePoint } from "./Inspection";
 import { faceFrame } from "../cad/shell";
 import type { AABB, Connection, ConnectionEndpoint, DebugMeshKey, FaceAxis, Item, MeshData, Primitive, Vec3 } from "../cad/types";
 
@@ -29,8 +30,8 @@ function meshGeometry(m: MeshData): THREE.BufferGeometry {
   return g;
 }
 
-function ShellMesh({ data, color, edgeColor, opacity, edgesVisible, visible }: {
-  data: MeshData; color: string; edgeColor: string; opacity: number; edgesVisible: boolean; visible: boolean;
+function ShellMesh({ data, color, edgeColor, opacity, edgesVisible, visible, planes }: {
+  data: MeshData; color: string; edgeColor: string; opacity: number; edgesVisible: boolean; visible: boolean; planes?: THREE.Plane[];
 }) {
   const geom = useMemo(() => meshGeometry(data), [data]);
   const edges = useMemo(() => new THREE.EdgesGeometry(geom, 28), [geom]);
@@ -40,6 +41,8 @@ function ShellMesh({ data, color, edgeColor, opacity, edgesVisible, visible }: {
     <mesh geometry={geom} castShadow receiveShadow>
       <meshStandardMaterial
         color={color}
+        clippingPlanes={planes ?? null}
+        side={planes ? THREE.DoubleSide : THREE.FrontSide}
         flatShading
         transparent={opacity < 1}
         opacity={opacity}
@@ -47,7 +50,7 @@ function ShellMesh({ data, color, edgeColor, opacity, edgesVisible, visible }: {
         metalness={0.02}
         depthWrite={opacity === 1}
       />
-      {edgesVisible && (
+      {edgesVisible && !planes && (
         <lineSegments geometry={edges} renderOrder={2}>
           <lineBasicMaterial color={edgeColor} transparent opacity={edgeOpacity} depthTest={opacity === 1} />
         </lineSegments>
@@ -421,13 +424,14 @@ function endpointFromHit(item: Item, event: ThreeEvent<PointerEvent | MouseEvent
 }
 
 interface PartView {
+  planes?: THREE.Plane[];
   tool: HandleMode | null;
   opacity: Record<string, number>;
   measuring: boolean;
   onPickHover: (hit: ConnectionPickPoint | null) => void;
 }
 
-function ItemMesh({ item, onPickHover, tool, opacity, measuring }: PartView & { item: Item }) {
+function ItemMesh({ item, onPickHover, tool, opacity, measuring, planes }: PartView & { item: Item }) {
   const pivot = useRef<THREE.Group>(null);
   const selected = useStore(s => s.sidebarTarget?.itemId === item.id);
   const visible = useStore((s) => s.showComponent);
@@ -501,10 +505,11 @@ function ItemMesh({ item, onPickHover, tool, opacity, measuring }: PartView & { 
           rotation={geomData.rotation}
           onPointerMove={handlePointerMove}
           onPointerOut={handlePointerOut}
-          onClick={measuring ? undefined : handleClick}
+          onClick={measuring || planes ? undefined : handleClick}
           renderOrder={flagged ? 7 : 0}
         >
           <meshStandardMaterial color={flagged ? "#ff573b" : selected ? "#53e3de" : color}
+            clippingPlanes={planes ?? null} side={planes ? THREE.DoubleSide : THREE.FrontSide}
             emissive={flagged ? "#be2316" : "#000000"} roughness={0.5}
             transparent={alpha < 1} opacity={alpha} depthWrite={alpha === 1} depthTest={!flagged} />
         </mesh>
@@ -519,7 +524,7 @@ function Items(props: PartView) {
   return <>{items.map(item => <ItemMesh key={item.id} item={item} {...props} />)}</>;
 }
 
-function Generated({ lidLift = 0, measuring }: { lidLift?: number; measuring: boolean }) {
+function Generated({ lidLift = 0, measuring, planes }: { lidLift?: number; measuring: boolean; planes?: THREE.Plane[] }) {
   const result = useStore((s) => s.result);
   const showBase = useStore((s) => s.showBase);
   const showLid = useStore((s) => s.showLid);
@@ -530,11 +535,11 @@ function Generated({ lidLift = 0, measuring }: { lidLift?: number; measuring: bo
   if (!result) return null;
   return (
     <>
-      <ShellMesh data={result.base} color="#b66d24" edgeColor="#ffc36b" opacity={opacity} edgesVisible={showShellEdges} visible={showBase} />
+      <ShellMesh data={result.base} color="#b66d24" edgeColor="#ffc36b" opacity={planes ? 1 : opacity} edgesVisible={showShellEdges} visible={showBase} planes={planes} />
       <group position={[0,0,lidLift]}>
-        <ShellMesh data={result.lid} color="#82bd56" edgeColor="#d3ff9b" opacity={opacity} edgesVisible={showShellEdges} visible={showLid} />
+        <ShellMesh data={result.lid} color="#82bd56" edgeColor="#d3ff9b" opacity={planes ? 1 : opacity} edgesVisible={showShellEdges} visible={showLid} planes={planes} />
       </group>
-      {!measuring && !lidLift && showDebug && result.debug?.map((entry) => (
+      {!planes && !measuring && !lidLift && showDebug && result.debug?.map((entry) => (
         <DebugMeshView
           key={entry.key}
           data={entry.mesh}
@@ -659,6 +664,9 @@ function VirtualConnections() {
 
 export function Viewer({ layout }: { layout: PrintLayout | null }) {
   const [mode, setMode] = useState<"assembly" | "base" | "print" | "exploded">("assembly");
+  const [slice, setSlice] = useState<0 | 1 | 2 | null>(null);
+  const [fraction, setFraction] = useState(0.5);
+  const [reverse, setReverse] = useState(false);
   const [spacing, setSpacing] = useState(1);
   const [opacity, setOpacity] = useState<Record<string, number>>({});
   const [measuring, setMeasuring] = useState(false);
@@ -675,7 +683,8 @@ export function Viewer({ layout }: { layout: PrintLayout | null }) {
   const [tool, setTool] = useState<HandleMode>("translate");
   const pick = useStore(s => s.cutoutPick);
   const pickCutout = useStore(s => s.pickCutout);
-  const opening = useStore(s => s.cutouts.find(c => c.id === s.sidebarTarget?.cutoutId));
+  const openingId = useStore(s => s.sidebarTarget?.cutoutId);
+  const opening = useOpenings().find(c => c.id === openingId);
   const selected = useStore(s => s.items.find(it => it.id === s.sidebarTarget?.itemId));
   const [frame, setFrame] = useState(0);
   const result = useStore(s => s.result);
@@ -692,6 +701,7 @@ export function Viewer({ layout }: { layout: PrintLayout | null }) {
   useEffect(() => {
     if (connectionPickActive || pick || opening || check || !hasItems) {
       setMode("assembly");
+      setSlice(null);
       setMeasuring(false);
     }
     if ((connectionPickActive || pick) && check) reveal(null);
@@ -701,16 +711,17 @@ export function Viewer({ layout }: { layout: PrintLayout | null }) {
     setPoints([]);
   }, [result, measuring, partsOnly, mode, layout?.axis]);
   useEffect(() => {
-    if (!pick && !measuring && !check) return;
+    if (!pick && !measuring && !check && slice === null) return;
     const cancel = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       if (pick) pickCutout(null);
+      setSlice(null);
       if (measuring) setMeasuring(false);
       if (check) reveal(null);
     };
     window.addEventListener("keydown", cancel);
     return () => window.removeEventListener("keydown", cancel);
-  }, [pick, pickCutout, measuring, check, reveal]);
+  }, [pick, pickCutout, measuring, check, reveal, slice]);
   const layers = useMemo(() => mode === "exploded" && result ? {
     base: computeAabb(result.base.positions), lid: computeAabb(result.lid.positions),
   } : null, [mode, result]);
@@ -725,6 +736,10 @@ export function Viewer({ layout }: { layout: PrintLayout | null }) {
   const plate = mode === "print" && !connectionPickActive ? layout : null;
   const baseBounds = useMemo(() => baseOnly ? computeAabb(baseOnly.base.positions) : null, [baseOnly]);
   const bounds = plate?.bounds ?? baseBounds ?? exploded?.bounds ?? result?.outer;
+  const planeAt = slice !== null && bounds ? bounds.min[slice] + aabbSize(bounds)[slice]*fraction : 0;
+  const planes = useMemo(() => slice === null ? undefined :
+    [new THREE.Plane(new THREE.Vector3().setComponent(slice, reverse ? 1 : -1), reverse ? -planeAt : planeAt)],
+    [slice, reverse, planeAt]);
   const gridZ = (bounds?.min[2] ?? 0) - 0.2;
   const busyLabel = importing ? (importLabel ?? "Loading model") : generating ? "Generating enclosure" : null;
   return (
@@ -737,6 +752,11 @@ export function Viewer({ layout }: { layout: PrintLayout | null }) {
             <button aria-pressed={pick === "rect"} onClick={() => pickCutout("rect")}>Rectangle</button>
             <button aria-pressed={pick === "circle"} onClick={() => pickCutout("circle")}>Circle</button>
             <button onClick={() => pickCutout(null)}>Cancel</button>
+          </> : slice !== null ? <>
+            {([0,1,2] as const).map(i => <button key={i} aria-pressed={slice === i}
+              onClick={() => setSlice(i)}>{"XYZ"[i]}</button>)}
+            <button aria-pressed={reverse} onClick={() => setReverse(v => !v)}>Reverse</button>
+            <button onClick={() => setSlice(null)}>Done</button>
           </> : measuring ? <>
             <button aria-pressed={snap} onClick={() => setSnap(v => !v)}>Snap to vertex</button>
             {mode === "assembly" && <button aria-pressed={partsOnly} onClick={() => setPartsOnly(v => !v)}>Parts only</button>}
@@ -765,11 +785,26 @@ export function Viewer({ layout }: { layout: PrintLayout | null }) {
               setPartsOnly(false);
               setMeasuring(true);
             }}>Measure</button>}
+            {mode === "assembly" && <button disabled={generating} onClick={() => {
+              reveal(null);
+              setSlice(2);
+            }}>Section</button>}
             {mode === "assembly" && <button disabled={generating} onClick={() => pickCutout("rect")}>Cutout</button>}
           </>}
         </div>
         {pick ? <div className="readout">Click a flat exterior face · Drag to orbit</div>
-          : measuring ? <MeasureReadout points={points} />
+          : slice !== null ? <div className="readout">
+            <span>Section · {"XYZ"[slice]} {Number(planeAt.toFixed(2))} mm</span>
+            <label className="view-slider">Position
+              <input aria-label="Section position" type="range" min={0} max={1} step={0.001}
+                value={fraction} onChange={e => setFraction(Number(e.target.value))} />
+            </label>
+            <small>Open slice · drag to orbit</small>
+          </div>
+          : measuring ? <>
+            <MeasureReadout points={points} />
+            {mode === "assembly" && <SavedRulers points={points} parts={partsOnly} select={setPoints} />}
+          </>
           : check ? <div className="readout issue" role="status"><span>Highlighted in red</span>{check.message}</div>
           : !generating && <div className="readout" data-part={!!selected && showComponent && !plate && !baseOnly}>
           {exploded ? <>
@@ -844,6 +879,7 @@ export function Viewer({ layout }: { layout: PrintLayout | null }) {
       <Canvas
         onPointerMissed={() => { if (!measuring && !check) reveal(null); }}
         camera={{ position: [80, -80, 80], fov: 45, near: 0.1, far: 5000, up: [0, 0, 1] }}
+        onCreated={({ gl }) => { gl.localClippingEnabled = true; }}
         shadows="soft"
         gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.08 }}
       >
@@ -896,11 +932,11 @@ export function Viewer({ layout }: { layout: PrintLayout | null }) {
             <ShellMesh data={plate.lid} color="#91c96b" edgeColor="#d3ff9b" opacity={1} edgesVisible={false} visible />
           </> : <>
             <group position={[0,0,exploded?.lift ?? 0]}>
-              {(!measuring || partsOnly) && <Items opacity={opacity} measuring={measuring}
-                tool={exploded || measuring ? null : tool} onPickHover={setHoverPick} />}
+              {(!measuring || partsOnly) && <Items planes={planes} opacity={opacity} measuring={measuring}
+                tool={exploded || measuring || planes ? null : tool} onPickHover={setHoverPick} />}
             </group>
-            {(!measuring || !partsOnly) && <Generated measuring={measuring} lidLift={exploded?.lidLift} />}
-            {!exploded && !measuring && !check && <>
+            {(!measuring || !partsOnly) && <Generated planes={planes} measuring={measuring} lidLift={exploded?.lidLift} />}
+            {!planes && !exploded && !measuring && !check && <>
               <VirtualConnections />
               <PickIndicators hover={hoverPick} />
             </>}

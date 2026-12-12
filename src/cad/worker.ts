@@ -1,3 +1,6 @@
+import { meshReceiver } from "./meshTransport";
+import { cornerRadius } from "./cutoutEdit";
+import { linkedOpening } from "./connectorFit";
 import * as Comlink from "comlink";
 import ManifoldModule from "manifold-3d";
 import type {
@@ -774,11 +777,11 @@ function manualCutoutManifold(
   if (c.face === "+z") bounds.min[2] = splitZ - 0.01;
   if (c.face === "-z") bounds.max[2] = outer.min[2] + floor + 0.01;
   if (!isPositive(bounds)) return null;
-  if (c.shape === "rect") return boxFromAabb(M.Manifold, bounds);
+  const radius = cornerRadius(c);
+  if (radius === 0) return boxFromAabb(M.Manifold, bounds);
 
   const face = faceFrame(c.face, outer);
-  const radius = Math.min(c.w, c.h) / 2;
-  if (radius <= 0) return null;
+
   const length = bounds.max[face.nAxis] - bounds.min[face.nAxis];
   if (length <= 0) return null;
 
@@ -787,7 +790,17 @@ function manualCutoutManifold(
   center[face.uAxis] = face.uMin + c.u;
   center[face.vAxis] = face.vMin + c.v;
   const axis = face.nAxis === 0 ? "x" : face.nAxis === 1 ? "y" : "z";
-  return cylinderManifold(M, radius, length, axis).translate(center);
+  const cylinder = cylinderManifold(M, radius, length, axis);
+  if (c.shape === "circle") return cylinder.translate(center);
+  const du = c.w/2 - radius, dv = c.h/2 - radius;
+  const corners = [];
+  for (const x of new Set([-du, du])) for (const y of new Set([-dv, dv])) {
+    const point: Vec3 = [...center];
+    point[face.uAxis] += x;
+    point[face.vAxis] += y;
+    corners.push(cylinder.translate(point));
+  }
+  return corners.length === 1 ? corners[0] : M.Manifold.hull(corners);
 }
 
 function expandBox(box: AABB, amount: number): AABB {
@@ -1411,7 +1424,7 @@ function componentCollisions(M: ManifoldNs, items: ItemRequest[], bounds: AABB[]
 export async function generate(req: GenerateRequest): Promise<GenerateResult> {
   const M = await getManifold();
   const { Manifold } = M;
-  const { params, items, cutouts } = req;
+  const { params, items } = req;
   const connections = req.connections ?? [];
   const globalClearance = params.clearance;
 
@@ -1685,7 +1698,8 @@ export async function generate(req: GenerateRequest): Promise<GenerateResult> {
       : Manifold.union(clippedCutoutManifolds);
     shell = shell.subtract(cutoutHull);
   }
-  const warnings = thicknessWarnings(req, geom);
+  const cutouts = req.cutouts.map(c => linkedOpening(c, items, geom.outer));
+  const warnings = thicknessWarnings({ ...req, cutouts }, geom);
   const manualCutouts: ManifoldInst[] = [];
   for (const [index, c] of cutouts.entries()) {
     const cutout = manualCutoutManifold(M, c, geom.outer, params.wall, geom.splitZ, params.floor);
@@ -1835,6 +1849,7 @@ export async function generate(req: GenerateRequest): Promise<GenerateResult> {
     base: toMeshData(base),
     lid: toMeshData(lid),
     outer,
+    linkedOpenings: cutouts.filter(c => c.link),
     warnings,
     collisions: componentCollisions(M, items, perItemAabb),
     wallOuter: reinforcedOuter,
@@ -1854,7 +1869,8 @@ export async function generate(req: GenerateRequest): Promise<GenerateResult> {
   return Comlink.transfer(result, buffers);
 }
 
-export const api = { generate };
+const receive = meshReceiver();
+export const api = { generate: (request: GenerateRequest) => generate(receive(request)) };
 export type WorkerApi = typeof api;
 
 if (typeof self !== "undefined") {

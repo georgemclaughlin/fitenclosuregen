@@ -47,3 +47,17 @@ test("compact editor and toolbar fit a mobile screen", async ({ page }) => {
     expect(await page.locator(selector).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   }
 });
+
+test("independent posts move, delete and export with the board", async ({page}) => {
+  await page.goto("/");
+  await page.getByRole("button",{name:"Try a sample"}).click();
+  await page.getByLabel("PCB standoffs").check();
+  await page.getByLabel("Independent posts").check();
+  await page.getByRole("button",{name:"Remove post 4"}).click();
+  await page.getByLabel("P1 X",{exact:true}).fill("-13");
+  await expect(page.getByText(/^Ready\.$/)).toBeVisible({ timeout: 30000 });
+  const base = await downloadPart(page,"base");
+  expect(meshContainsPoint(base,[-11,-10,4])).toBe(true);
+  expect(meshContainsPoint(base,[-18,-10,4])).toBe(false);
+  expect(meshContainsPoint(base,[22,10,4])).toBe(false);
+});

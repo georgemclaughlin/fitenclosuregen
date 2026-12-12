@@ -26,7 +26,7 @@ test("place a circular cutout by clicking the lid and undo it", async ({ page })
   await expect(page.getByText(/^Ready\.$/)).toBeVisible();
   await page.getByRole("button", { name: "Place on face" }).click();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("button", { name: "Assembly" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Assembly", exact: true })).toBeVisible();
 });
 
 test("drag an axis and undo one gesture", async ({ page }) => {

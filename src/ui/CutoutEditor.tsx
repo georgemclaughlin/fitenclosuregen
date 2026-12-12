@@ -1,9 +1,11 @@
+import { VentPattern } from "./VentPattern";
+import { useOpenings } from "./useOpenings";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useThree } from "@react-three/fiber";
 import { OrthographicCamera } from "@react-three/drei";
 import { Matrix4, Quaternion, Vector3 } from "three";
 import { aabbCenter, aabbSize } from "../cad/bbox";
-import { cutoutWarning, dragCutout, faceView, openingSize, type CutoutHandle } from "../cad/cutoutEdit";
+import { cornerRadius, cutoutWarning, dragCutout, faceView, openingSize, type CutoutHandle } from "../cad/cutoutEdit";
 import type { Cutout, GenerateResult } from "../cad/types";
 import { useStore } from "../state/store";
 import { ConnectorFit } from "./ConnectorFit";
@@ -30,14 +32,14 @@ const mm = (n: number) => Number(n.toFixed(2));
 export function CutoutEditor({ cutout, result }: EditorProps) {
   const overlay = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
-  const [fitting, setFitting] = useState(false);
+  const [panel, setPanel] = useState<"fit" | "vents" | null>(null);
   const hasImport = useStore(s => s.items.some(it => it.kind === "import"));
   const [draft, setDraft] = useState<Cutout | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const reveal = useStore(s => s.revealPanel);
   const update = useStore(s => s.updateCutout);
   const step = useStore(s => s.moveStep);
-  const cutouts = useStore(s => s.cutouts);
+  const cutouts = useOpenings();
   useLayoutEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
@@ -54,7 +56,7 @@ export function CutoutEditor({ cutout, result }: EditorProps) {
     const escape = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (drag.current) cancel();
-      else if (fitting) setFitting(false);
+      else if (panel) setPanel(null);
       else reveal(null);
     };
     window.addEventListener("keydown", escape);
@@ -63,7 +65,7 @@ export function CutoutEditor({ cutout, result }: EditorProps) {
       window.removeEventListener("keydown", escape);
       window.removeEventListener("blur", cancel);
     };
-  }, [reveal, fitting]);
+  }, [reveal, panel]);
   useLayoutEffect(cancel, [cutout, size]);
   const c = draft ?? cutout;
   const f = faceView(c.face, result, size.width, size.height);
@@ -115,12 +117,16 @@ export function CutoutEditor({ cutout, result }: EditorProps) {
   }
   return (
     <div ref={overlay} className="face-editor" role="group" aria-label="Cutout editor">
-      {fitting ? <ConnectorFit cutout={cutout} result={result} view={f} close={() => setFitting(false)} /> : <>
+      {panel === "fit" ? <ConnectorFit cutout={cutout} result={result} view={f} close={() => setPanel(null)} />
+        : panel === "vents" ? <VentPattern cutout={cutout} result={result} view={f} close={() => setPanel(null)} /> : <>
         <div className="face-toolbar">
           <strong>{c.face.toUpperCase()} face</strong>
+          {c.link ? <button onClick={() => update(c.id, { ...c, link: undefined }, true)}>Unlink</button> : <>
           <SnapStep />
           <button aria-label="Center opening" onClick={() => commit({ ...c, u: f.uSize/2, v: f.vSize/2 })}>Center</button>
-          {hasImport && <button onClick={() => setFitting(true)}>Fit part</button>}
+          <button onClick={() => setPanel("vents")}>Vents</button>
+          </>}
+          {hasImport && <button onClick={() => setPanel("fit")}>Fit part</button>}
           <button className="primary" onClick={() => reveal(null)}>Done</button>
         </div>
         {size.width > 0 && <>
@@ -133,13 +139,14 @@ export function CutoutEditor({ cutout, result }: EditorProps) {
             <path d={`M${faceLeft},${y} h${faceWidth} M${x},${f.y(0)} v${-f.vSize*f.scale}`}
               stroke="#f7ffffb0" strokeDasharray="3 4" />
             <rect x={x-width/2} y={y-height/2} width={width} height={height}
-              rx={c.shape === "circle" ? width/2 : 0}
+              rx={cornerRadius(c) * f.scale}
               stroke={warning ? "#ffbe78" : "#78ffec"} strokeWidth="2" fill="#3ae2ce44" />
           </svg>
           {cutouts.map(other => other.face === c.face && other.id !== c.id &&
             <button className="face-handle other" key={other.id} aria-label={`Select cutout at ${mm(other.u)}, ${mm(other.v)}`}
               style={{ left: f.x(other.u), top: f.y(other.v) }}
               onClick={() => reveal({ section: "Cutouts", cutoutId: other.id })}>+</button>)}
+          {!c.link && <>
           {handle("move", "Move opening", x, y, "✥")}
           {c.shape === "circle"
             ? handle("diameter", "Change diameter", x + Math.max(35, width/2), y, "↔")
@@ -147,6 +154,7 @@ export function CutoutEditor({ cutout, result }: EditorProps) {
               {handle("width", "Change width", x + Math.max(35, width/2), y, "↔")}
               {handle("height", "Change height", x, y - Math.max(35, height/2), "↕")}
             </>}
+          </>}
         </>}
         <div className="face-stats" aria-live="polite">
           <strong>{c.shape === "circle" ? `Ø ${mm(w)}` : `${mm(w)} × ${mm(h)}`} mm</strong>

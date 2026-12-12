@@ -3,6 +3,22 @@ import type { Cutout, FaceAxis, GenerateResult } from "./types";
 
 export type CutoutHandle = "move" | "width" | "height" | "diameter";
 
+export function cornerRadius(c: Cutout) {
+  return Math.min(c.w / 2, c.h / 2, c.shape === "circle" ? Infinity : c.radius ?? 0);
+}
+
+/** Keep a uniform web between openings, centered on the source opening. */
+export function ventGrid(c: Cutout, rows: number, cols: number, gap: number) {
+  if (![rows, cols].every(n => Number.isInteger(n) && n >= 1) || rows * cols > 64 ||
+      !Number.isFinite(gap) || gap <= 0 || c.link) return [];
+  const { w, h } = openingSize(c);
+  return Array.from({ length: rows * cols }, (_, i) => ({
+    ...c,
+    u: c.u + (i % cols - (cols - 1)/2) * (w + gap),
+    v: c.v + (Math.floor(i / cols) - (rows - 1)/2) * (h + gap),
+  }));
+}
+
 export function openingSize(c: Cutout) {
   const d = Math.min(c.w, c.h);
   return c.shape === "circle" ? { w: d, h: d } : { w: c.w, h: c.h };

@@ -65,12 +65,12 @@ test("edit opposite faces with keyboard and resize a circle on a narrow display"
   await expect(page.getByText(/^Ready\.$/)).toBeVisible();
   await page.screenshot({ path: "e2e/screenshots/edit-circle.png" });
   await page.getByRole("button", { name: "Done", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Assembly" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Assembly", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Edit face" }).click();
   await page.getByRole("button", { name: "Center opening" }).click();
   await expect(page.getByLabel("u", { exact: true })).toHaveValue("16.8");
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("button", { name: "Assembly" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Assembly", exact: true })).toBeVisible();
 });
 
 test("preview an imported solid with clearance, fit once and undo", async ({ page }) => {
@@ -87,4 +87,48 @@ test("preview an imported solid with clearance, fit once and undo", async ({ pag
   await expect(page.getByText(/^Ready\.$/)).toBeVisible();
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(page.getByLabel("w", { exact: true })).toHaveValue("9");
+});
+
+test("rounded vent rows preserve the webs in the STL and undo together", async ({ page }) => {
+  await openEditor(page);
+  await page.getByLabel("Radius", { exact: true }).fill("2");
+  await page.getByLabel("u", { exact:true }).fill("16.8");
+  await expect(page.getByText(/^Ready\.$/)).toBeVisible();
+  await page.getByRole("button", { name:"Vents", exact:true }).click();
+  await page.getByLabel("Columns").fill("10");
+  const apply = page.getByRole("button",{name:"Create vents"});
+  await expect(apply).toBeDisabled();
+  await page.getByLabel("Columns").fill("3");
+  await page.getByLabel("Gap (mm)").fill("2");
+  await page.screenshot({ path:"e2e/screenshots/vent-grid.png" });
+  await apply.click();
+  await expect(page.getByText(/^Ready\.$/)).toBeVisible();
+  await expect(page.getByLabel("Radius", {exact:true})).toHaveCount(3);
+  const base = await downloadPart(page,"base");
+  for (const y of [-11,0,11]) {
+    expect(meshContainsPoint(base,[27.5,y,5])).toBe(false);
+    expect(meshContainsPoint(base,[27.5,y+4.2,6.7])).toBe(true);
+  }
+  expect(meshContainsPoint(base,[27.5,5.5,5])).toBe(true);
+  await page.getByRole("button",{name:"Undo"}).click();
+  await expect(page.getByLabel("Radius",{exact:true})).toHaveValue("2");
+});
+
+test("follow an imported solid after the body changes, then unlink in place", async ({page}) => {
+  await page.goto("/");
+  await page.locator('input[accept^=".stl"]').first().setInputFiles(findFixture("obj")!);
+  await expect(page.getByText(/^Ready\.$/)).toBeVisible({timeout:30000});
+  await page.getByRole("button",{name:"Add cutout", exact:true}).click();
+  await page.getByRole("button",{name:"Fit part"}).click();
+  await page.getByLabel("Follow connector").check();
+  await page.getByRole("button",{name:"Fit rectangle"}).click();
+  await expect(page.getByText(/^Ready\.$/)).toBeVisible();
+  await page.getByRole("button",{name:"Done",exact:true}).click();
+  await page.getByRole("button",{name:"+ Box",exact:true}).click();
+  await page.getByLabel("y",{exact:true}).first().fill("3");
+  await expect(page.getByText(/^Ready\.$/)).toBeVisible();
+  const summary = page.locator(".hint").filter({hasText:"Linked to"});
+  await expect(summary).toContainText("U 15.8");
+  await page.getByRole("button",{name:"Unlink connector"}).click();
+  await expect(page.getByLabel("u",{exact:true})).toHaveValue("15.8");
 });

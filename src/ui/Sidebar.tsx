@@ -1,3 +1,5 @@
+import { cornerRadius } from "../cad/cutoutEdit";
+import { useOpenings } from "./useOpenings";
 import { formatNumber, NumField } from "./NumField";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { itemWorldAabb, stackItemRelativePosition } from "../cad/layout";
@@ -58,7 +60,7 @@ export function Sidebar(print: React.ComponentProps<typeof PrintPanel>) {
   const setParam = useStore((s) => s.setParam);
   const addImport = useStore((s) => s.addImport);
   const addPrimitive = useStore((s) => s.addPrimitive);
-  const cutouts = useStore((s) => s.cutouts);
+  const cutouts = useOpenings();
   const pickCutout = useStore(s => s.pickCutout);
   const activeCutout = useStore(s => s.sidebarTarget?.cutoutId);
   const reveal = useStore(s => s.revealPanel);
@@ -175,7 +177,7 @@ export function Sidebar(print: React.ComponentProps<typeof PrintPanel>) {
                 {FACES.map((f) => <option key={f} value={f}>{f}</option>)}
               </select>
               <select
-                aria-label="Cutout shape"
+                disabled={!!c.link} aria-label="Cutout shape"
                 value={c.shape}
                 onChange={(e) => updateCutout(c.id, { shape: e.target.value as Cutout["shape"] })}
                 style={sel}
@@ -189,6 +191,13 @@ export function Sidebar(print: React.ComponentProps<typeof PrintPanel>) {
               </button>
               <button style={{ ...btn, marginLeft: "auto", background: "#833" }} aria-label={`Remove cutout on ${c.face}`} onClick={() => removeCutout(c.id)}>×</button>
             </div>
+            {c.link ? <>
+              <small className="hint">Linked to {items.find(it => it.id === c.link?.itemId)?.name} · solid {c.link.solid+1}
+                <br />{formatNumber(c.w)} × {formatNumber(c.h)} mm · U {formatNumber(c.u)} · V {formatNumber(c.v)}</small>
+              <NumField nonnegative label="Gap" step={0.1} value={c.link.gap}
+                onChange={gap => updateCutout(c.id,{ link: { ...c.link!, gap } })} />
+              <button onClick={() => updateCutout(c.id, { ...c, link: undefined }, true)}>Unlink connector</button>
+            </> : <>
             <small className="hint">Center U / V from the face minimum · mm</small>
             <NumField label="u" value={c.u} step={0.1} onChange={(v) => updateCutout(c.id, { u: v })} />
             <NumField label="v" value={c.v} step={0.1} onChange={(v) => updateCutout(c.id, { v: v })} />
@@ -197,6 +206,9 @@ export function Sidebar(print: React.ComponentProps<typeof PrintPanel>) {
             ) : <>
             <NumField positive label="w" value={c.w} step={0.1} onChange={(v) => updateCutout(c.id, { w: v })} />
             <NumField positive label="h" value={c.h} step={0.1} onChange={(v) => updateCutout(c.id, { h: v })} />
+            <NumField nonnegative label="Radius" value={c.radius ?? 0} step={0.1} onChange={radius => updateCutout(c.id,{ radius })} />
+            {(c.radius ?? 0) > cornerRadius(c) && <small className="hint">Corner radius capped at {formatNumber(cornerRadius(c))} mm.</small>}
+            </>}
             </>}
           </div>
         ))}

@@ -15,8 +15,9 @@ export function ConnectorFit({ cutout, result, view, close }: {
   const solids = useMemo(() => importedSolids(items), [items]);
   const choices = useMemo(() => projectSolids(solids, cutout.face, result.bodyOuter ?? result.outer,
     result.wallOuter ?? result.outer), [solids, cutout.face, result]);
-  const [id, setId] = useState("");
-  const [gap, setGap] = useState("0.3");
+  const [id, setId] = useState(cutout.link ? `${cutout.link.itemId}:${cutout.link.solid}` : "");
+  const [follow, setFollow] = useState(!!cutout.link);
+  const [gap, setGap] = useState(String(cutout.link?.gap ?? 0.3));
   const selected = choices.find(s => s.key === id) ?? choices[0];
   if (!selected) return <div className="connector-panel">No solid projects onto this face. <button onClick={close}>Close</button></div>;
   const valid = gap !== "" && Number.isFinite(Number(gap)) && Number(gap) >= 0;
@@ -50,10 +51,14 @@ export function ConnectorFit({ cutout, result, view, close }: {
         {" "}Check opening depth.</small>
       {!valid ? <span className="warning">Enter a nonnegative clearance.</span>
         : warning && <span className="warning">Opening {warning}.</span>}
+      <label className="follow-solid"><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} />
+        Follow connector on this face</label>
       <div className="tool-row">
         <button onClick={close}>Cancel</button>
         <button className="primary" disabled={outside || !valid} onClick={() => {
-          useStore.getState().updateCutout(cutout.id, candidate, true);
+          useStore.getState().updateCutout(cutout.id, { ...candidate,
+            link: follow ? { itemId: selected.itemId, solid: selected.solid, gap: Number(gap) } : undefined,
+          }, true);
           close();
         }}>Fit rectangle</button>
       </div>

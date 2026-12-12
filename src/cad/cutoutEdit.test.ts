@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Vector3 } from "three";
-import { dragCutout, faceView, openingSize, cutoutWarning } from "./cutoutEdit";
+import { ventGrid, dragCutout, faceView, openingSize, cutoutWarning } from "./cutoutEdit";
 import { fitSolid, importedSolids, projectSolids } from "./connectorFit";
 import type { Cutout, GenerateResult, Item, MeshData } from "./types";
 
@@ -57,4 +57,13 @@ it("fits the actual rotated vertices of an imported solid and orders them by wal
   expect(projected[0].depth).toBeCloseTo(22 - Math.SQRT2);
   expect(fitSolid(c, projected[0], 0.4)).toMatchObject({ v: 8.5, h: 5.8, shape: "rect" });
   expect(projectSolids(solids, "-x", result.bodyOuter!, result.outer)[0].key).toBe("other:0");
+});
+
+it("centers grids including even rows and limits expansion", () => {
+  const cells = ventGrid({ ...c, radius: 1 }, 2, 3, 2);
+  expect(cells.map(p => [p.u, p.v])).toEqual([[0,2],[8,2],[16,2],[0,8],[8,8],[16,8]]);
+  expect(cells.every(p => p.radius === 1)).toBe(true);
+  expect(ventGrid(c, 4, 17, 1)).toEqual([]);
+  expect(ventGrid(c, 1.5, 2, 2)).toEqual([]);
+  expect(ventGrid(c, 4, 2, 0)).toEqual([]);
 });

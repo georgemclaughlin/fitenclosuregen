@@ -83,3 +83,32 @@ test("mobile viewport tools stay within the canvas", async ({page}) => {
     expect(await page.locator(".view-tools").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   }
 });
+
+test("slice the case and save a dimension in the project and report", async ({page}) => {
+  const {x,y} = await sample(page);
+  await button(page,"Section").click();
+  await button(page,"X").click();
+  await page.getByLabel("Section position").press("ArrowRight");
+  await button(page,"Reverse").click();
+  await button(page,"Reverse").click();
+  await page.screenshot({path:"e2e/screenshots/section.png"});
+  await button(page,"Done").click();
+  await button(page,"Measure").click();
+  await page.mouse.click(x,y);
+  await page.mouse.click(x+70,y);
+  await page.getByLabel("Dimension name").fill("Lid <width>");
+  await button(page,"Save dimension").click();
+  await page.getByText(/Saved dimensions/).click();
+  await page.getByRole("button",{name:/^Lid <width>/}).click();
+  await expect(page.locator(".ruler-value")).toBeVisible();
+  await button(page,"Done").click();
+  const [file] = await Promise.all([page.waitForEvent("download"),button(page,"Download assembly report").click()]);
+  const {readFile} = await import("node:fs/promises");
+  const html = await readFile(await file.path(),"utf8");
+  expect(html).toContain("Lid &lt;width&gt;");
+  expect(html).toContain("56.9 × 36.9");
+  await expect(page.getByText("Autosaved locally")).toBeVisible();
+  await page.reload();
+  await button(page,"Measure").click();
+  await expect(page.getByText(/Saved dimensions/)).toBeVisible();
+});

@@ -37,6 +37,7 @@ interface ProjectManifest {
   format: typeof PROJECT_FORMAT;
   version: typeof PROJECT_VERSION;
   savedAt: string;
+  dimensions?: ProjectSnapshot["dimensions"];
   name: string;
   params: EnclosureParams;
   cutouts: Cutout[];
@@ -89,6 +90,7 @@ export function encodeProject(snapshot: ProjectSnapshot): Uint8Array {
   const manifest: ProjectManifest = {
     format: PROJECT_FORMAT,
     version: PROJECT_VERSION,
+    dimensions: snapshot.dimensions,
     savedAt: new Date().toISOString(),
     name: safeName(snapshot.name),
     params: snapshot.params,
@@ -239,7 +241,17 @@ function itemBase(record: Record<string, unknown>, label: string) {
   if (record.mounts !== undefined) {
     const m = object(record.mounts, `${label}.mounts`);
     if (typeof m.through !== "boolean") throw new Error("Invalid project: expected mounting hole mode");
+    let posts: [number,number][] | undefined;
+    if (m.posts !== undefined) {
+      if (!Array.isArray(m.posts) || m.posts.length < 1 || m.posts.length > 32)
+        throw new Error("Invalid project: expected 1 to 32 posts");
+      posts = m.posts.map(p => {
+        if (!Array.isArray(p) || p.length !== 2) throw new Error("Invalid project: expected post coordinates");
+        return [finite(p[0], "post X"), finite(p[1], "post Y")];
+      });
+    }
     base.mounts = {
+      ...(posts && { posts }),
       pitchX: positive(m.pitchX, "mount pitch X"),
       pitchY: positive(m.pitchY, "mount pitch Y"),
       offsetX: finite(m.offsetX, "mount offset X"),
@@ -266,10 +278,19 @@ function face(value: unknown, label: string): FaceAxis {
   return value as FaceAxis;
 }
 
-function cutout(value: unknown, label: string): Cutout {
+function cutout(value: unknown, label: string, items: Item[]): Cutout {
   const record = object(value, label);
   if (record.shape !== "rect" && record.shape !== "circle") {
     throw new Error(`Invalid project: ${label}.shape is unsupported`);
+  }
+  let link: Cutout["link"];
+  if (record.link !== undefined) {
+    const raw = object(record.link, "connector link");
+    const item = items.find(it => it.id === raw.itemId);
+    const solid = nonnegative(raw.solid, "solid index");
+    if (record.shape !== "rect" || item?.kind !== "import" || !Number.isInteger(solid) ||
+        solid >= Math.max(1, item.mesh.parts.length)) throw new Error("Invalid project: missing linked connector");
+    link = { itemId: item.id, solid, gap: nonnegative(raw.gap, "connector clearance") };
   }
   return {
     id: text(record.id, `${label}.id`),
@@ -279,6 +300,8 @@ function cutout(value: unknown, label: string): Cutout {
     w: positive(record.w, `${label}.w`),
     h: positive(record.h, `${label}.h`),
     shape: record.shape,
+    ...(record.radius !== undefined && { radius: nonnegative(record.radius, "corner radius") }),
+    ...(link && { link }),
   };
 }
 
@@ -424,13 +447,19 @@ export function decodeProject(data: Uint8Array): ProjectSnapshot {
     throw new Error(`Invalid project: ${label}.kind is unsupported`);
   });
 
+  const dimensions = manifest.dimensions ?? [];
+  if (!Array.isArray(dimensions)) throw new Error("Invalid project: expected dimensions");
   const itemIds = new Set(items.map((item) => item.id));
   if (itemIds.size !== items.length) throw new Error("Invalid project: item IDs must be unique");
   return {
     name: safeName(text(manifest.name, "name")),
+    dimensions: dimensions.map(entry => {
+      const d = object(entry, "dimension");
+      return { label: text(d.label, "dimension label"), a: vec3(d.a, "point A"), b: vec3(d.b, "point B"), parts: d.parts === true };
+    }),
     items,
     params: params(manifest.params ?? defaultParams),
-    cutouts: manifest.cutouts.map((entry, index) => cutout(entry, `cutouts[${index}]`)),
+    cutouts: manifest.cutouts.map((entry, index) => cutout(entry, `cutouts[${index}]`, items)),
     connections: manifest.connections.map((entry, index) =>
       connection(entry, `connections[${index}]`, itemIds)),
   };

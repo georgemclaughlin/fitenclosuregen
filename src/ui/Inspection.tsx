@@ -1,3 +1,4 @@
+import { useOpenings } from "./useOpenings";
 import { Html, Line } from "@react-three/drei";
 import type { ThreeEvent } from "@react-three/fiber";
 import { Mesh, Vector3 } from "three";
@@ -63,7 +64,7 @@ function Region({ center, size, axis }: { center: Vec3; size: Vec3; axis?: 0 | 1
 }
 
 export function CheckHighlight({ target, result }: { target: DesignCheck["target"]; result: GenerateResult }) {
-  const cutouts = useStore(s => s.cutouts);
+  const cutouts = useOpenings();
   const items = useStore(s => s.items);
   const { screws, floor } = useStore(s => s.params);
   const wall = result.wallOuter ?? result.outer;
@@ -98,4 +99,33 @@ export function CheckHighlight({ target, result }: { target: DesignCheck["target
   const end = target.kind === "baseBosses" ? wall.min[2] : wall.max[2];
   return <>{screwCenters(screws, wall, split).map(([x,y],i) =>
     <Region key={i} center={[x,y,(split+end)/2]} size={[screws.diameter,screws.diameter,Math.abs(split-end)]} axis={2} />)}</>;
+}
+
+export function SavedRulers({ points, parts, select }: {
+  points: Vec3[]; parts: boolean; select: (points: Vec3[]) => void;
+}) {
+  const dimensions = useStore(s => s.dimensions);
+  const setDimensions = useStore(s => s.setDimensions);
+  const current = dimensions.filter(d => d.parts === parts);
+  return <div className="saved-rulers">
+    {points.length === 2 && <form onSubmit={event => {
+      event.preventDefault();
+      const input = event.currentTarget.elements.namedItem("label") as HTMLInputElement;
+      setDimensions([...dimensions, { label: input.value.trim() || `Dimension ${dimensions.length+1}`,
+        a: points[0], b: points[1], parts }]);
+      input.value = "";
+      select([]);
+    }}>
+      <input name="label" maxLength={64} placeholder="Dimension name" aria-label="Dimension name" />
+      <button>Save dimension</button>
+    </form>}
+    {current.length > 0 && <details>
+      <summary>Saved dimensions ({current.length})</summary>
+      <small>Fixed points · recheck after edits</small>
+      {current.map((d,i) => <div key={i}>
+        <button onClick={() => select([d.a,d.b])}>{d.label} · {formatNumber(measurement(d.a,d.b).distance)} mm</button>
+        <button aria-label={`Remove ${d.label}`} onClick={() => setDimensions(dimensions.filter(v => v !== d))}>×</button>
+      </div>)}
+    </details>}
+  </div>;
 }

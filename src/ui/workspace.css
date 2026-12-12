@@ -285,3 +285,19 @@ button[aria-pressed=true] { color: var(--accent); background: #493727; border-co
   .readout[data-part=true] button, .readout[data-part=true] select { padding: 4px; }
   .view-tools { gap: 2px; }
 }
+.connector-panel.vent-settings { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.follow-solid { display: flex; gap: 5px; align-items: center; }
+.connector-panel .follow-solid input { width: auto; margin: 0; }
+@media (max-width: 440px) { .face-toolbar strong { display: none; } }
+.post-fields { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 8px; padding-top: 6px; border-top: 1px solid var(--line); }
+.post-fields > button { grid-column: 2; grid-row: 1/3; align-self: center; }
+.saved-rulers {
+  position: absolute; z-index: 2; top: 72px; left: 14px; max-width: calc(100% - 28px);
+  background: #171b21f2; border-radius: 8px; padding: 7px; font-size: 12px; width: 280px;
+}
+.saved-rulers:empty { display: none; }
+.saved-rulers form, .saved-rulers details div { display: flex; gap: 5px; }
+.saved-rulers input, .saved-rulers details div button:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.saved-rulers summary { cursor: pointer; padding: 5px; color: var(--accent); }
+.saved-rulers details { max-height: 120px; overflow: auto; }
+@media(max-width: 600px) { .saved-rulers { top: 54px; left: 8px; } }

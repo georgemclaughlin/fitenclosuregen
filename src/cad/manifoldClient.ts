@@ -1,7 +1,9 @@
+import { meshSender } from "./meshTransport";
 import * as Comlink from "comlink";
 import type { WorkerApi } from "./worker";
 import type { GenerateRequest, GenerateResult } from "./types";
 
+let prepare = meshSender();
 let worker: Worker | null = null;
 let proxy: Comlink.Remote<WorkerApi> | null = null;
 let completedOnWorker = 0;
@@ -40,12 +42,13 @@ function disposeWorker(): void {
   worker?.terminate();
   proxy = null;
   worker = null;
+  prepare = meshSender();
   completedOnWorker = 0;
 }
 
 async function runGeneration(request: GenerateRequest): Promise<GenerateResult> {
   try {
-    const result = await getProxy().generate(request);
+    const result = await getProxy().generate(prepare(request));
     completedOnWorker += 1;
     if (completedOnWorker >= MAX_GENERATIONS_PER_WORKER) disposeWorker();
     return result;

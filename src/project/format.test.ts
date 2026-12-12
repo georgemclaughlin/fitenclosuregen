@@ -134,3 +134,24 @@ it("loads pilot-only projects and rejects malformed insert and recess dimensions
     expect(() => decodeProject(encodeProject(snapshot))).toThrow(new RegExp(key + " depth"));
   }
 });
+
+it("round trips linked and rounded openings, independent posts and measurements", () => {
+  const project = fixture();
+  const link = { itemId: "import-1", solid: 0, gap: 0.3 };
+  project.cutouts.push({ ...project.cutouts[0], id: "port", link });
+  project.cutouts[0].radius = 1.2;
+  project.dimensions = [{ label: "Pitch", parts: true, a: [1,2,3], b: [4,5,6] }];
+  project.items[1].mounts = {
+    pitchX: 4, pitchY: 6, height: 3, diameter: 3, bore: 1.6, offsetX: 0, offsetY: 0, through: false,
+    posts: [[2,4], [-2,2], [1,-6]],
+  };
+  const restored = decodeProject(encodeProject(project));
+  expect(restored.cutouts).toEqual(project.cutouts);
+  expect(restored.items[1].mounts).toEqual(project.items[1].mounts);
+  expect(restored.dimensions).toEqual(project.dimensions);
+  link.solid = 1;
+  expect(() => decodeProject(encodeProject(project))).toThrow(/linked connector/);
+  link.solid = 0;
+  project.items[1].mounts.posts = [];
+  expect(() => decodeProject(encodeProject(project))).toThrow(/posts/);
+});

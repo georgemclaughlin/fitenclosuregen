@@ -51,9 +51,10 @@ export async function saveAutosave(snapshot: ProjectSnapshot): Promise<void> {
   try {
     await new Promise<void>((resolve, reject) => {
       const record: AutosaveRecord = { format: PROJECT_FORMAT, version: PROJECT_VERSION, snapshot };
-      const request = db.transaction(STORE, "readwrite").objectStore(STORE).put(record, AUTOSAVE_KEY);
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error ?? new Error("Could not save autosave"));
+      const transaction = db.transaction(STORE, "readwrite");
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error ?? new Error("Could not save autosave"));
+      transaction.objectStore(STORE).put(record, AUTOSAVE_KEY);
     });
   } finally {
     db.close();

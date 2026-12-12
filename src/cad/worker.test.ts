@@ -1083,3 +1083,15 @@ describe("hardware pockets and design checks", () => {
     expect(warnings).toContainEqual({ message: expect.stringMatching(/snap tab/), target: { kind: "openings", ids: ["slot"] } });
   });
 });
+
+it("reprojects a linked port after rotation and cuts the new location on the lid", async () => {
+  const board = makePrimitiveRequest("plate", { kind: "box", size: [40,30,4] }, [0,0,0]);
+  const box: AABB = { min: [-4,-2,-1], max: [4,2,1] };
+  const plug = makeImportRequest("port", mergeBoxes([box]), box, [8,4,6]);
+  const cutouts = [{ id:"opening", face:"+z" as const, shape:"rect" as const, u:1,v:1,w:1,h:1,
+    link:{ itemId: plug.id, solid:0, gap:0.5 } }];
+  const { lid, outer, linkedOpenings } = await generate({ params, items:[board, { ...plug, rotation:[0,0,90] }], cutouts });
+  expect(linkedOpenings?.[0]).toMatchObject({ w:5, h:9 });
+  expect(meshContainsPoint(lid,[8,8,outer.max[2]-0.5])).toBe(false);
+  expect(meshContainsPoint(lid,[11,4,outer.max[2]-0.5])).toBe(true);
+});

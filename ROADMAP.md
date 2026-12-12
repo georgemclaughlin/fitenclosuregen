@@ -1,6 +1,6 @@
 # Roadmap
 
-The editor now supports four-post PCB patterns, external lid screws with optional insert pockets and head recesses, a collapsible workspace, movement and rotation handles, face editing with adjustable snapping and rectangular fits to imported solids, a print preview, bed footprint checks, part overlap and local thickness checks, cutout and seam warnings, and named 3MF objects. The next priorities are physical fit and mounting.
+The editor now supports rectangular and independent PCB post layouts, external lid screws with optional insert pockets and head recesses, a collapsible workspace, movement and rotation handles, face editing with adjustable snapping and linked fits to imported solids, rounded cutouts and vent grids, a print preview, bed footprint checks, part overlap and local thickness checks, cutout and seam warnings, and named 3MF objects, section views, saved dimensions, and printable reports. The next priorities are physical fit and mounting.
 
 ## Recommended next milestone
 
@@ -9,16 +9,15 @@ Print a small test enclosure and check the seam, snap engagement, insert fit, he
 ## Product features
 
 1. Mounting and retention
-   - Independently placed posts for irregular hole patterns and adjustable seating planes for underside components.
+   - Adjustable seating planes for underside components.
    - Add tapered insert profiles and assembly-specific hardware presets after test prints.
    - Retention clips and simple component straps.
 
 2. Direct viewport editing
-   - Extend the two-point ruler with face-to-face distances and saved dimensions.
+   - Add face-to-face distances and attach dimensions to moving features.
    - Add individual part offsets to the exploded view for intricate assemblies.
    - Add zoom and pan for closely spaced openings on small screens.
-   - Optionally keep an opening linked to a connector when its part moves.
-   - Support rounded rectangular and irregular connector profiles.
+   - Support irregular connector profiles and editable vent groups.
 
 3. Manufacturability checks
    - Refine imported-solid overlap checks with mesh intersections for closed models.
@@ -27,7 +26,7 @@ Print a small test enclosure and check the seam, snap engagement, insert fit, he
    - Extend the bed check to build height, brims, and excluded areas.
 
 4. Richer export
-   - Include a compact dimensions and print-orientation report.
+   - Include annotated drawings and exploded assembly diagrams in the printable report.
 
 ## Maintainability
 

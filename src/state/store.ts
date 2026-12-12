@@ -23,7 +23,7 @@ import { itemWorldAabb, placeAlongside } from "../cad/layout";
 import { primitiveAabb, PRIMITIVE_DEFAULTS } from "../cad/presets";
 import { buildEnclosureGeometry } from "../cad/shell";
 import type { AABB } from "../cad/types";
-import type { ProjectLoadOptions, ProjectSnapshot } from "../project/types";
+import type { ProjectLoadOptions, ProjectSnapshot, SavedDimension } from "../project/types";
 
 type FlipAxis = 0 | 1 | 2;
 
@@ -72,6 +72,8 @@ export interface AppState {
   sidebarTarget: { section: "Export" | "Items" | "Case" | "Lid" | "Cutouts" | "Connections" | "Visibility"; itemId?: string; cutoutId?: string; check?: DesignCheck } | null;
   revealPanel: (target: AppState["sidebarTarget"]) => void;
   projectName: string;
+  dimensions: SavedDimension[];
+  setDimensions: (dimensions: SavedDimension[]) => void;
   items: Item[];
   /** Primary (first) item controls the enclosure reference frame for UI. */
   params: EnclosureParams;
@@ -119,6 +121,7 @@ export interface AppState {
 
   setParam: <K extends keyof EnclosureParams>(k: K, v: EnclosureParams[K]) => void;
   setParams: (p: EnclosureParams) => void;
+  patternCutout: (id: string, grid: Cutout[]) => void;
   addCutout: (c: Cutout) => void;
   updateCutout: (id: string, patch: Partial<Cutout>, gesture?: boolean) => void;
   moveStep: number;
@@ -162,9 +165,10 @@ let historyPast: ProjectSnapshot[] = [];
 let historyFuture: ProjectSnapshot[] = [];
 let lastHistory: { key: string; at: number } | null = null;
 
-export function captureProjectSnapshot(state: Pick<AppState, "projectName" | "items" | "params" | "cutouts" | "connections">): ProjectSnapshot {
+export function captureProjectSnapshot(state: Pick<AppState, "projectName" | "dimensions" | "items" | "params" | "cutouts" | "connections">): ProjectSnapshot {
   return {
     name: state.projectName,
+    dimensions: state.dimensions,
     items: state.items,
     params: state.params,
     cutouts: state.cutouts,
@@ -188,7 +192,7 @@ export const useStore = create<AppState>((set, get) => {
       || (patch.params !== undefined && patch.params !== state.params)
       || (patch.cutouts !== undefined && patch.cutouts !== state.cutouts)
       || (patch.connections !== undefined && patch.connections !== state.connections);
-    if (!geometryChanged && (patch.projectName === undefined || patch.projectName === state.projectName)) {
+    if (!geometryChanged && !patch.dimensions && (patch.projectName === undefined || patch.projectName === state.projectName)) {
       set(patch);
       return;
     }
@@ -217,11 +221,12 @@ export const useStore = create<AppState>((set, get) => {
     // generation effect will not run again. Keep its existing result.
     if (state.items === snapshot.items && state.cutouts === snapshot.cutouts &&
         state.params === snapshot.params && state.connections === snapshot.connections) {
-      return { projectName: snapshot.name };
+      return { projectName: snapshot.name, dimensions: snapshot.dimensions ?? [] };
     }
     return {
       sidebarTarget: null, cutoutPick: null,
       projectName: snapshot.name,
+      dimensions: snapshot.dimensions ?? [],
       items: snapshot.items,
       params: snapshot.params,
       cutouts: snapshot.cutouts,
@@ -239,6 +244,8 @@ export const useStore = create<AppState>((set, get) => {
     : { sidebarTarget }),
   pickCutout: cutoutPick => set({ cutoutPick, connectionPick: { active: false, first: null } }),
   projectName: "Untitled enclosure",
+  dimensions: [],
+  setDimensions: dimensions => commitProject(null, () => ({ dimensions })),
   items: [],
   params: defaultParams,
   cutouts: [],
@@ -271,6 +278,7 @@ export const useStore = create<AppState>((set, get) => {
   newProject: () => commitProject(null, () => ({
     sidebarTarget: null, cutoutPick: null,
     projectName: "Untitled enclosure",
+    dimensions: [],
     items: [],
     params: { ...defaultParams },
     cutouts: [],
@@ -319,6 +327,8 @@ export const useStore = create<AppState>((set, get) => {
   removeItem: (id) => commitProject(null, (s) => ({
     sidebarTarget: s.sidebarTarget?.itemId === id ? null : s.sidebarTarget,
     items: s.items.filter((it) => it.id !== id),
+    cutouts: s.cutouts.map(c => c.link?.itemId === id
+      ? { ...(s.result?.linkedOpenings?.find(p => p.id === c.id) ?? c), link: undefined } : c),
     connections: s.connections.filter((c) => c.a.itemId !== id && c.b.itemId !== id),
     connectionPick: s.connectionPick.first?.endpoint.itemId === id ? { active: false, first: null } : s.connectionPick,
   })),
@@ -426,6 +436,11 @@ export const useStore = create<AppState>((set, get) => {
 
   setParam: (k, v) => commitProject(`param:${String(k)}`, (s) => ({ params: { ...s.params, [k]: v } })),
   setParams: (p) => commitProject(null, () => ({ params: p })),
+  patternCutout: (id, grid) => commitProject(null, s => ({
+    cutouts: s.cutouts.flatMap(c => c.id === id ? grid.map((cell,i) =>
+      ({ ...cell, id: i === 0 ? id : crypto.randomUUID() })) : [c]),
+    sidebarTarget: null,
+  })),
   addCutout: (c) => commitProject(null, (s) => ({
     cutouts: [...s.cutouts, c], cutoutPick: null,
     sidebarTarget: { section: "Cutouts", cutoutId: c.id },

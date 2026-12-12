@@ -1,3 +1,4 @@
+import { assemblyReport } from "../io/report";
 import { useState } from "react";
 import { aabbSize } from "../cad/bbox";
 import { useDesignChecks } from "./useDesignChecks";
@@ -5,7 +6,7 @@ import { combineLayout, standaloneLid, type PrintLayout } from "../io/printLayou
 import { downloadBlob, downloadStl } from "../io/exporters";
 import { encode3mf } from "../io/threeMf";
 import { projectFilename } from "../project/format";
-import { useStore } from "../state/store";
+import { captureProjectSnapshot, useStore } from "../state/store";
 
 export function dimensions(size: number[]) {
   return size.map(n => Number(n.toFixed(2))).join(" × ") + " mm";
@@ -72,6 +73,12 @@ export function PrintPanel({ layout, axis, setAxis }: {
       <button disabled={!layout} onClick={() => layout && save(() => downloadStl(combineLayout(layout), "enclosure-combined.stl"))}>Download combined.stl</button>
       <button disabled={!layout} onClick={() => layout && result && save(() => downloadStl(result.base, "enclosure-base.stl"))}>Download base.stl</button>
       <button disabled={!layout} onClick={() => layout && result && save(() => downloadStl(standaloneLid(result.lid), "enclosure-lid.stl"))}>Download lid.stl</button>
+      <button disabled={!layout} onClick={() => layout && result && save(() => {
+        const warnings = checks.map(check => check.message);
+        if (!valid || !fits) warnings.push("Review bed dimensions before printing.");
+        const html = assemblyReport(captureProjectSnapshot(useStore.getState()), result, layout, warnings);
+        downloadBlob(new Blob([html], { type: "text/html" }), projectFilename(name).replace(/\.dropfit$/, "-assembly.html"));
+      })}>Download assembly report</button>
       {failure && <div role="alert" className="warning">{failure}</div>}
     </div>
   );

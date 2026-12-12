@@ -1,4 +1,4 @@
-import { openingSize } from "./cutoutEdit";
+import { cornerRadius, openingSize } from "./cutoutEdit";
 import { faceFrame, type EnclosureGeometry } from "./shell";
 import type { Cutout, DesignCheck, GenerateRequest } from "./types";
 
@@ -7,7 +7,7 @@ const threshold = 1.2;
 
 function footprint(c: Cutout) {
   const { w, h } = openingSize(c);
-  const r = c.shape === "circle" ? w / 2 : 0;
+  const r = cornerRadius(c);
   return { x: w / 2 - r, y: h / 2 - r, r };
 }
 
