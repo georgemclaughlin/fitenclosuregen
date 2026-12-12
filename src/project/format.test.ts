@@ -1,3 +1,4 @@
+import { defaultScrews } from "../cad/lidScrews";
 import { describe, expect, it } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { defaultParams, type ImportedMesh, type Item } from "../cad/types";
@@ -97,4 +98,39 @@ describe("portable project format", () => {
   it("creates filesystem-safe project names", () => {
     expect(projectFilename(" My USB / Sensor Case ")).toBe("my-usb-sensor-case.dropfit");
   });
+});
+
+it("rejects impossible dimensions before they reach geometry generation", () => {
+  const project = fixture();
+  project.cutouts[0].w = 0;
+  expect(() => decodeProject(encodeProject(project))).toThrow(/must be positive/);
+  project.cutouts[0].w = 8;
+  project.connections[0].clearance = -1;
+  expect(() => decodeProject(encodeProject(project))).toThrow(/cannot be negative/);
+  project.connections[0].clearance = 0;
+  project.items[1] = { ...project.items[1], kind: "primitive", primitive: { kind: "box", size: [1, -2, 3] } };
+  expect(() => decodeProject(encodeProject(project))).toThrow(/size must be positive/);
+});
+
+it("preserves mounting dimensions and rejects malformed hole modes", () => {
+  const snapshot = fixture();
+  snapshot.items[0].mounts = {
+    diameter: 5, bore: 2.4, height: 6, pitchX: 32, pitchY: 20, offsetX: 1, offsetY: -2, through: true,
+  };
+  const bytes = encodeProject(snapshot);
+  expect(decodeProject(bytes).items[0].mounts).toEqual(snapshot.items[0].mounts);
+  const invalid = rewriteManifest(bytes, manifest => {
+    (manifest.items as Array<{ mounts: { through: unknown } }>)[0].mounts.through = "false";
+  });
+  expect(() => decodeProject(invalid)).toThrow(/mounting hole mode/);
+});
+
+it("loads pilot-only projects and rejects malformed insert and recess dimensions", () => {
+  const snapshot = fixture();
+  snapshot.params.screws = { ...defaultScrews };
+  expect(decodeProject(encodeProject(snapshot)).params.screws).toEqual(defaultScrews);
+  for (const key of ["insert", "recess"] as const) {
+    snapshot.params.screws = { ...defaultScrews, [key]: { diameter: 5, depth: 0 } };
+    expect(() => decodeProject(encodeProject(snapshot))).toThrow(new RegExp(key + " depth"));
+  }
 });

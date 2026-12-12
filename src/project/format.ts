@@ -114,6 +114,18 @@ function finite(value: unknown, label: string): number {
   return value;
 }
 
+function positive(value: unknown, label: string): number {
+  const n = finite(value, label);
+  if (n <= 0) throw new Error(`Invalid project: ${label} must be positive`);
+  return n;
+}
+
+function nonnegative(value: unknown, label: string): number {
+  const n = finite(value, label);
+  if (n < 0) throw new Error(`Invalid project: ${label} cannot be negative`);
+  return n;
+}
+
 function vec3(value: unknown, label: string): Vec3 {
   if (!Array.isArray(value) || value.length !== 3) {
     throw new Error(`Invalid project: ${label} must contain three numbers`);
@@ -186,7 +198,11 @@ function meshData(files: Record<string, Uint8Array>, value: unknown, label: stri
 
 function primitive(value: unknown, label: string): Primitive {
   const record = object(value, label);
-  if (record.kind === "box") return { kind: "box", size: vec3(record.size, `${label}.size`) };
+  if (record.kind === "box") {
+    const size = vec3(record.size, `${label}.size`);
+    size.forEach(n => positive(n, `${label}.size`));
+    return { kind: "box", size };
+  }
   if (record.kind === "cylinder") {
     if (record.axis !== "x" && record.axis !== "y" && record.axis !== "z") {
       throw new Error(`Invalid project: ${label}.axis is unsupported`);
@@ -194,8 +210,8 @@ function primitive(value: unknown, label: string): Primitive {
     return {
       kind: "cylinder",
       axis: record.axis,
-      radius: finite(record.radius, `${label}.radius`),
-      height: finite(record.height, `${label}.height`),
+      radius: positive(record.radius, `${label}.radius`),
+      height: positive(record.height, `${label}.height`),
     };
   }
   throw new Error(`Invalid project: ${label}.kind is unsupported`);
@@ -213,17 +229,32 @@ function itemBase(record: Record<string, unknown>, label: string) {
     rotation: Vec3;
     flushFace?: Item["flushFace"];
     fitClearance?: number | null;
+    mounts?: Item["mounts"];
   } = {
     id: text(record.id, `${label}.id`),
     name: text(record.name, `${label}.name`).slice(0, 240),
     position: vec3(record.position, `${label}.position`),
     rotation: vec3(record.rotation, `${label}.rotation`),
   };
+  if (record.mounts !== undefined) {
+    const m = object(record.mounts, `${label}.mounts`);
+    if (typeof m.through !== "boolean") throw new Error("Invalid project: expected mounting hole mode");
+    base.mounts = {
+      pitchX: positive(m.pitchX, "mount pitch X"),
+      pitchY: positive(m.pitchY, "mount pitch Y"),
+      offsetX: finite(m.offsetX, "mount offset X"),
+      offsetY: finite(m.offsetY, "mount offset Y"),
+      diameter: positive(m.diameter, "post diameter"),
+      bore: positive(m.bore, "hole diameter"),
+      height: positive(m.height, "post height"),
+      through: m.through,
+    };
+  }
   if (flushFace !== undefined) base.flushFace = flushFace as Item["flushFace"];
   if (record.fitClearance !== undefined) {
     base.fitClearance = record.fitClearance === null
       ? null
-      : finite(record.fitClearance, `${label}.fitClearance`);
+      : nonnegative(record.fitClearance, `${label}.fitClearance`);
   }
   return base;
 }
@@ -245,8 +276,8 @@ function cutout(value: unknown, label: string): Cutout {
     face: face(record.face, `${label}.face`),
     u: finite(record.u, `${label}.u`),
     v: finite(record.v, `${label}.v`),
-    w: finite(record.w, `${label}.w`),
-    h: finite(record.h, `${label}.h`),
+    w: positive(record.w, `${label}.w`),
+    h: positive(record.h, `${label}.h`),
     shape: record.shape,
   };
 }
@@ -258,7 +289,7 @@ function connectionEndpoint(value: unknown, label: string): Connection["a"] {
     face: face(record.face, `${label}.face`),
     u: finite(record.u, `${label}.u`),
     v: finite(record.v, `${label}.v`),
-    depth: finite(record.depth, `${label}.depth`),
+    depth: positive(record.depth, `${label}.depth`),
   };
 }
 
@@ -278,14 +309,37 @@ function connection(value: unknown, label: string, itemIds: Set<string>): Connec
     a,
     b,
     shape: record.shape,
-    width: finite(record.width, `${label}.width`),
-    height: finite(record.height, `${label}.height`),
-    clearance: finite(record.clearance, `${label}.clearance`),
+    width: positive(record.width, `${label}.width`),
+    height: positive(record.height, `${label}.height`),
+    clearance: nonnegative(record.clearance, `${label}.clearance`),
   };
 }
 
 function params(value: unknown): EnclosureParams {
   const record = object(value, "params");
+  let screws: EnclosureParams["screws"];
+  if (record.screws !== undefined) {
+    const raw = object(record.screws, "params.screws");
+    if (raw.sides !== "x" && raw.sides !== "y") throw new Error("Invalid project: unsupported screw sides");
+    const pocket = (key: "insert" | "recess") => {
+      const value = object(raw[key], key);
+      return {
+        diameter: positive(value.diameter, key + " diameter"),
+        depth: positive(value.depth, key + " depth"),
+      };
+    };
+    screws = {
+      ...(raw.insert !== undefined && { insert: pocket("insert") }),
+      ...(raw.recess !== undefined && { recess: pocket("recess") }),
+      sides: raw.sides,
+      diameter: positive(raw.diameter, "boss diameter"),
+      pilot: positive(raw.pilot, "pilot diameter"),
+      clearance: positive(raw.clearance, "lid hole"),
+      depth: positive(raw.depth, "pilot depth"),
+    };
+  }
+  const lidFrac = positive(record.lidFrac, "params.lidFrac");
+  if (lidFrac >= 1) throw new Error("Invalid project: params.lidFrac must be below 1");
   const snapPlacement = record.snapPlacement;
   const validPlacements = ["both-y", "both-x", "+x", "-x", "+y", "-y"];
   if (typeof snapPlacement !== "string" || !validPlacements.includes(snapPlacement)) {
@@ -293,15 +347,16 @@ function params(value: unknown): EnclosureParams {
   }
   if (typeof record.snapFit !== "boolean") throw new Error("Invalid project: params.snapFit must be boolean");
   return {
-    wall: finite(record.wall, "params.wall"),
-    floor: finite(record.floor, "params.floor"),
-    clearance: finite(record.clearance, "params.clearance"),
-    fillet: finite(record.fillet, "params.fillet"),
-    lidFrac: finite(record.lidFrac, "params.lidFrac"),
-    lipDepth: finite(record.lipDepth, "params.lipDepth"),
-    lipTol: finite(record.lipTol, "params.lipTol"),
+    ...(screws && { screws }),
+    wall: positive(record.wall, "params.wall"),
+    floor: positive(record.floor, "params.floor"),
+    clearance: nonnegative(record.clearance, "params.clearance"),
+    fillet: nonnegative(record.fillet, "params.fillet"),
+    lidFrac,
+    lipDepth: nonnegative(record.lipDepth, "params.lipDepth"),
+    lipTol: nonnegative(record.lipTol, "params.lipTol"),
     snapFit: record.snapFit,
-    snapSize: finite(record.snapSize, "params.snapSize"),
+    snapSize: nonnegative(record.snapSize, "params.snapSize"),
     snapPlacement: snapPlacement as EnclosureParams["snapPlacement"],
   };
 }

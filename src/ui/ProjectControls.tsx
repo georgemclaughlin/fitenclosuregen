@@ -1,8 +1,14 @@
+import { useDesignChecks } from "./useDesignChecks";
 import { useEffect, useRef, useState } from "react";
 import { encodeProject, projectFilename, readProjectFile } from "../project/format";
 import { captureProjectSnapshot, useStore } from "../state/store";
 
-export function ProjectControls() {
+export function ProjectControls({ focus, toggleFocus }: { focus: boolean; toggleFocus: () => void }) {
+  const checks = useDesignChecks();
+  const generating = useStore(s => s.generating);
+  const result = useStore(s => s.result);
+  const error = useStore(s => s.error);
+  const reveal = useStore(s => s.revealPanel);
   const projectName = useStore((state) => state.projectName);
   const setProjectName = useStore((state) => state.setProjectName);
   const items = useStore((state) => state.items);
@@ -82,20 +88,19 @@ export function ProjectControls() {
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-      <input
-        aria-label="Project name"
-        value={projectName}
-        maxLength={120}
-        onChange={(event) => setProjectName(event.target.value)}
-        style={nameStyle}
-      />
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 4 }}>
-        <button type="button" style={buttonStyle} onClick={startNew}>New</button>
-        <button type="button" style={buttonStyle} disabled={busy} onClick={() => fileRef.current?.click()}>
-          {busy ? "Opening…" : "Open…"}
-        </button>
-        <button type="button" style={buttonStyle} onClick={save}>Save</button>
+    <header className="project-bar">
+      <div className="wordmark"><img src={`${import.meta.env.BASE_URL}favicon.svg`} width="30" height="30" alt="" />
+        <span>DropFit <b>Studio</b></span>
+      </div>
+      <div className="project-title">
+        <input aria-label="Project name" value={projectName} maxLength={120}
+          onChange={event => setProjectName(event.target.value)} />
+        <div role="status" title={status}>{status}</div>
+      </div>
+      <div className="project-actions">
+        <button onClick={startNew}>New</button>
+        <button disabled={busy} onClick={() => fileRef.current?.click()}>{busy ? "Opening…" : "Open…"}</button>
+        <button onClick={save}>Save</button>
       </div>
       <input
         ref={fileRef}
@@ -108,32 +113,24 @@ export function ProjectControls() {
           event.target.value = "";
         }}
       />
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4 }}>
-        <button type="button" style={buttonStyle} disabled={!canUndo} onClick={undo}>Undo</button>
-        <button type="button" style={buttonStyle} disabled={!canRedo} onClick={redo}>Redo</button>
+      <div className="history-actions">
+        <button aria-label="Undo" title="Undo (Ctrl Z)" disabled={!canUndo} onClick={undo}>↶</button>
+        <button aria-label="Redo" title="Redo (Ctrl Shift Z)" disabled={!canRedo} onClick={redo}>↷</button>
       </div>
-      <div role="status" style={{ color: "#8f877a", fontSize: 10 }}>{status}</div>
-    </div>
+      <div className="generation" data-state={error ? "error" : generating ? "busy" : result ? "ready" : "idle"} aria-live="polite">
+        {error ? "Check design" : generating ? "Generating…" : result ? "Ready." : "Idle."}
+      </div>
+      <button className="panel-toggle" aria-label={focus ? "Show tools" : "Hide tools"} title={focus ? "Show tools" : "Hide tools"}
+        aria-expanded={!focus} aria-controls="tools" onClick={toggleFocus}>
+        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6">
+          <rect x="1.5" y="3" width="17" height="14" rx="2" /><path d="M12 3v14" />
+        </svg>
+      </button>
+      <button className="primary export-action" onClick={() => reveal({ section: "Export" })}>
+        Export ↓
+        {checks.length > 0 && <span className="check-count" aria-label={`${checks.length} design warnings`}
+          title={checks[0].message}>{checks.length}</span>}
+      </button>
+    </header>
   );
 }
-
-const nameStyle: React.CSSProperties = {
-  width: "100%",
-  boxSizing: "border-box",
-  background: "#111",
-  color: "#eee",
-  border: "1px solid #3c352c",
-  borderRadius: 5,
-  padding: "7px 8px",
-  fontSize: 12,
-};
-
-const buttonStyle: React.CSSProperties = {
-  background: "#34302a",
-  color: "#eee",
-  border: "1px solid #4a4237",
-  borderRadius: 4,
-  padding: "6px 8px",
-  cursor: "pointer",
-  fontSize: 11,
-};

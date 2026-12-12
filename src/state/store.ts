@@ -2,6 +2,7 @@ import { create } from "zustand";
 import {
   Cutout,
   DebugMeshKey,
+  DesignCheck,
   EnclosureParams,
   FaceAxis,
   GenerateResult,
@@ -68,6 +69,8 @@ function aabbCenter(aabb: AABB): Vec3 {
 }
 
 export interface AppState {
+  sidebarTarget: { section: "Export" | "Items" | "Case" | "Lid" | "Cutouts" | "Connections" | "Visibility"; itemId?: string; cutoutId?: string; check?: DesignCheck } | null;
+  revealPanel: (target: AppState["sidebarTarget"]) => void;
   projectName: string;
   items: Item[];
   /** Primary (first) item controls the enclosure reference frame for UI. */
@@ -75,6 +78,8 @@ export interface AppState {
   cutouts: Cutout[];
   connections: Connection[];
   connectionPick: ConnectionPickState;
+  cutoutPick: Cutout["shape"] | null;
+  pickCutout: (shape: Cutout["shape"] | null) => void;
   result: GenerateResult | null;
   importing: boolean;
   importLabel: string | null;
@@ -100,9 +105,11 @@ export interface AppState {
   addImport: (name: string, mesh: ImportedMesh) => void;
   addPrimitive: (name: string, primitive: Primitive) => void;
   removeItem: (id: string) => void;
+  transformItem: (id: string, position: Vec3, rotation: Vec3) => void;
   setItemPosition: (id: string, position: Vec3) => void;
   setItemRotation: (id: string, rotation: Vec3) => void;
   renameItem: (id: string, name: string) => void;
+  setMounts: (id: string, mounts: Item["mounts"], field?: string) => void;
   setPrimitive: (id: string, primitive: Primitive) => void;
   setItemFitClearance: (id: string, fitClearance: number | null) => void;
   flipImportItem: (id: string, axis: FlipAxis) => void;
@@ -113,7 +120,10 @@ export interface AppState {
   setParam: <K extends keyof EnclosureParams>(k: K, v: EnclosureParams[K]) => void;
   setParams: (p: EnclosureParams) => void;
   addCutout: (c: Cutout) => void;
-  updateCutout: (id: string, patch: Partial<Cutout>) => void;
+  updateCutout: (id: string, patch: Partial<Cutout>, gesture?: boolean) => void;
+  moveStep: number;
+  rotateStep: number;
+  setStep: (kind: "moveStep" | "rotateStep", value: number) => void;
   removeCutout: (id: string) => void;
   addConnection: (c: Connection) => void;
   updateConnection: (id: string, patch: Partial<Connection>) => void;
@@ -174,12 +184,11 @@ export const useStore = create<AppState>((set, get) => {
   const commitProject = (key: string | null, update: (state: AppState) => StatePatch) => {
     const state = get();
     const patch = update(state);
-    const changed = (patch.projectName !== undefined && patch.projectName !== state.projectName)
-      || (patch.items !== undefined && patch.items !== state.items)
+    const geometryChanged = (patch.items !== undefined && patch.items !== state.items)
       || (patch.params !== undefined && patch.params !== state.params)
       || (patch.cutouts !== undefined && patch.cutouts !== state.cutouts)
       || (patch.connections !== undefined && patch.connections !== state.connections);
-    if (!changed) {
+    if (!geometryChanged && (patch.projectName === undefined || patch.projectName === state.projectName)) {
       set(patch);
       return;
     }
@@ -194,21 +203,41 @@ export const useStore = create<AppState>((set, get) => {
     }
     historyFuture = [];
     lastHistory = key ? { key, at: now } : null;
+    if (geometryChanged) {
+      patch.generating = (patch.items ?? state.items).length > 0;
+      patch.cutoutPick = null;
+      if (state.sidebarTarget?.check && !patch.sidebarTarget) patch.sidebarTarget = null;
+    }
     set({ ...patch, canUndo: historyPast.length > 0, canRedo: false });
   };
 
-  const applySnapshot = (snapshot: ProjectSnapshot) => ({
-    projectName: snapshot.name,
-    items: snapshot.items,
-    params: snapshot.params,
-    cutouts: snapshot.cutouts,
-    connections: snapshot.connections,
-    connectionPick: { active: false, first: null } as ConnectionPickState,
-    result: null,
-    error: null,
-  });
+  const applySnapshot = (snapshot: ProjectSnapshot): StatePatch => {
+    const state = get();
+    // A name-only undo leaves every geometry dependency unchanged, so the
+    // generation effect will not run again. Keep its existing result.
+    if (state.items === snapshot.items && state.cutouts === snapshot.cutouts &&
+        state.params === snapshot.params && state.connections === snapshot.connections) {
+      return { projectName: snapshot.name };
+    }
+    return {
+      sidebarTarget: null, cutoutPick: null,
+      projectName: snapshot.name,
+      items: snapshot.items,
+      params: snapshot.params,
+      cutouts: snapshot.cutouts,
+      connections: snapshot.connections,
+      connectionPick: { active: false, first: null } as ConnectionPickState,
+      result: null,
+      error: null,
+    };
+  };
 
   return ({
+  sidebarTarget: null, cutoutPick: null,
+  revealPanel: sidebarTarget => set(sidebarTarget?.check
+    ? { sidebarTarget, cutoutPick: null, connectionPick: { active: false, first: null } }
+    : { sidebarTarget }),
+  pickCutout: cutoutPick => set({ cutoutPick, connectionPick: { active: false, first: null } }),
   projectName: "Untitled enclosure",
   items: [],
   params: defaultParams,
@@ -240,6 +269,7 @@ export const useStore = create<AppState>((set, get) => {
 
   setProjectName: (name) => commitProject("project:name", () => ({ projectName: name })),
   newProject: () => commitProject(null, () => ({
+    sidebarTarget: null, cutoutPick: null,
     projectName: "Untitled enclosure",
     items: [],
     params: { ...defaultParams },
@@ -287,9 +317,13 @@ export const useStore = create<AppState>((set, get) => {
     items: [...s.items, makePrimitiveItem(name, primitive, placeAlongside(s.items, primitiveAabb(primitive), s.params.clearance))],
   })),
   removeItem: (id) => commitProject(null, (s) => ({
+    sidebarTarget: s.sidebarTarget?.itemId === id ? null : s.sidebarTarget,
     items: s.items.filter((it) => it.id !== id),
     connections: s.connections.filter((c) => c.a.itemId !== id && c.b.itemId !== id),
     connectionPick: s.connectionPick.first?.endpoint.itemId === id ? { active: false, first: null } : s.connectionPick,
+  })),
+  transformItem: (id, position, rotation) => commitProject(null, s => ({
+    items: s.items.map(it => it.id === id ? { ...it, position, rotation, flushFace: null } : it),
   })),
   setItemPosition: (id, position) =>
     commitProject(`item:${id}:position`, (s) => ({ items: s.items.map((it) => (it.id === id ? { ...it, position } : it)) })),
@@ -297,6 +331,9 @@ export const useStore = create<AppState>((set, get) => {
     commitProject(`item:${id}:rotation`, (s) => ({ items: s.items.map((it) => (it.id === id ? { ...it, rotation } : it)) })),
   renameItem: (id, name) =>
     commitProject(`item:${id}:name`, (s) => ({ items: s.items.map((it) => (it.id === id ? { ...it, name } : it)) })),
+  setMounts: (id, mounts, field) => commitProject(field ? `mounts:${id}:${field}` : null, s => ({
+    items: s.items.map(it => it.id === id ? { ...it, mounts } : it),
+  })),
   setPrimitive: (id, primitive) =>
     commitProject(`item:${id}:primitive`, (s) => ({
       items: s.items.map((it) =>
@@ -389,15 +426,21 @@ export const useStore = create<AppState>((set, get) => {
 
   setParam: (k, v) => commitProject(`param:${String(k)}`, (s) => ({ params: { ...s.params, [k]: v } })),
   setParams: (p) => commitProject(null, () => ({ params: p })),
-  addCutout: (c) => commitProject(null, (s) => ({ cutouts: [...s.cutouts, c] })),
-  updateCutout: (id, patch) =>
-    commitProject(`cutout:${id}:${Object.keys(patch).sort().join(",")}`, (s) => ({ cutouts: s.cutouts.map((c) => (c.id === id ? { ...c, ...patch } : c)) })),
+  addCutout: (c) => commitProject(null, (s) => ({
+    cutouts: [...s.cutouts, c], cutoutPick: null,
+    sidebarTarget: { section: "Cutouts", cutoutId: c.id },
+  })),
+  moveStep: 0.5,
+  rotateStep: 15,
+  setStep: (kind, value) => set({ [kind]: value }),
+  updateCutout: (id, patch, gesture) =>
+    commitProject(gesture ? null : `cutout:${id}:${Object.keys(patch).sort().join(",")}`, (s) => ({ cutouts: s.cutouts.map((c) => (c.id === id ? { ...c, ...patch } : c)) })),
   removeCutout: (id) => commitProject(null, (s) => ({ cutouts: s.cutouts.filter((c) => c.id !== id) })),
   addConnection: (c) => commitProject(null, (s) => ({ connections: [...s.connections, c] })),
   updateConnection: (id, patch) =>
     commitProject(`connection:${id}:${Object.keys(patch).sort().join(",")}`, (s) => ({ connections: s.connections.map((c) => (c.id === id ? { ...c, ...patch } : c)) })),
   removeConnection: (id) => commitProject(null, (s) => ({ connections: s.connections.filter((c) => c.id !== id) })),
-  beginConnectionPick: () => set({ connectionPick: { active: true, first: null }, showComponent: true }),
+  beginConnectionPick: () => set({ cutoutPick: null, connectionPick: { active: true, first: null }, showComponent: true }),
   setConnectionPickFirst: (p) => set({ connectionPick: { active: true, first: p } }),
   cancelConnectionPick: () => set({ connectionPick: { active: false, first: null } }),
   setResult: (r) => set({ result: r }),

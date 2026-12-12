@@ -1,3 +1,4 @@
+import { combineLayout, printLayout } from "./printLayout";
 import { describe, expect, it } from "vitest";
 import type { MeshData } from "../cad/types";
 import { combineForPrint, placeMeshOnBed } from "./exporters";
@@ -50,5 +51,22 @@ describe("combineForPrint", () => {
     const extent = zExtent(combined);
     expect(extent.min).toBe(0);
     expect(extent.max).toBeCloseTo(5, 5);
+  });
+});
+
+describe("print layout", () => {
+  it("rotates the lid about X, preserves winding and leaves assembly data untouched", () => {
+    const base = makeBoxMesh([-2, -1, -2], [2, 1, 5]);
+    const lid = makeBoxMesh([-2, -1, 4], [2, 1, 7]);
+    const original = lid.positions.slice();
+    const across = printLayout(base, lid);
+    expect(across.bounds.max).toEqual([13, 2, 7]);
+    expect([...across.lid.positions.slice(0, 6)]).toEqual([9, 2, 3, 9, 2, 0]);
+    expect(across.lid.indices).toEqual(lid.indices);
+    expect(lid.positions).toEqual(original);
+    const along = printLayout(base, lid, 1);
+    expect(along.bounds.max).toEqual([4, 9, 7]);
+    expect([...along.lid.positions.slice(0, 3)]).toEqual([0, 9, 3]);
+    expect(combineLayout(along).indices[base.indices.length]).toBe(8);
   });
 });

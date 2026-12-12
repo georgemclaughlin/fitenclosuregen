@@ -110,3 +110,26 @@ describe("project history", () => {
     expect(useStore.getState().projectName).toBe("Saved design");
   });
 });
+
+it("marks geometry dirty immediately on edit and leaves naming independent", () => {
+  const store = useStore.getState();
+  store.addPrimitive("Box", { kind: "box", size: [10, 20, 30] });
+  store.setGenerating(false);
+  store.setProjectName("Sensor");
+  expect(useStore.getState().generating).toBe(false);
+  store.setParam("wall", 3);
+  expect(useStore.getState().generating).toBe(true);
+});
+
+it("retains the generated meshes on project name undo and redo", () => {
+  const store = useStore.getState();
+  store.addPrimitive("Box", { kind: "box", size: [10, 20, 30] });
+  const mesh = { positions: new Float32Array(), indices: new Uint32Array() };
+  store.setResult({ base: mesh, lid: mesh, outer: { min: [0,0,0], max: [10,20,30] } });
+  store.setGenerating(false);
+  store.setProjectName("Renamed");
+  store.undo();
+  expect(useStore.getState().result?.base).toBe(mesh);
+  store.redo();
+  expect(useStore.getState().result?.base).toBe(mesh);
+});

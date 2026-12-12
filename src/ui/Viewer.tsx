@@ -1,9 +1,19 @@
-import { useMemo, useRef, useState } from "react";
+import { CutoutEditor, FaceCamera } from "./CutoutEditor";
+import { SnapStep } from "./SnapStep";
+import { PartHandles, type HandleMode } from "./PartHandles";
+import { FacePicker } from "./FacePicker";
+import { FrameView } from "./FrameView";
+import { dimensions } from "./PrintPanel";
+import { aabbCenter, aabbSize, computeAabb } from "../cad/bbox";
+import type { PrintLayout } from "../io/printLayout";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Canvas, type ThreeEvent } from "@react-three/fiber";
 import { OrbitControls, GizmoHelper, GizmoViewport, Grid } from "@react-three/drei";
 import * as THREE from "three";
 import { useStore, type ConnectionPickPoint } from "../state/store";
-import { primitiveAabb } from "../cad/presets";
+import { itemLocalAabb, itemWorldAabb } from "../cad/layout";
+import { explodedLayout } from "../cad/inspection";
+import { CheckHighlight, MeasureReadout, Ruler, surfacePoint } from "./Inspection";
 import { faceFrame } from "../cad/shell";
 import type { AABB, Connection, ConnectionEndpoint, DebugMeshKey, FaceAxis, Item, MeshData, Primitive, Vec3 } from "../cad/types";
 
@@ -30,15 +40,16 @@ function ShellMesh({ data, color, edgeColor, opacity, edgesVisible, visible }: {
     <mesh geometry={geom} castShadow receiveShadow>
       <meshStandardMaterial
         color={color}
-        transparent
+        flatShading
+        transparent={opacity < 1}
         opacity={opacity}
         roughness={0.82}
         metalness={0.02}
-        depthWrite={false}
+        depthWrite={opacity === 1}
       />
       {edgesVisible && (
         <lineSegments geometry={edges} renderOrder={2}>
-          <lineBasicMaterial color={edgeColor} transparent opacity={edgeOpacity} depthTest={false} />
+          <lineBasicMaterial color={edgeColor} transparent opacity={edgeOpacity} depthTest={opacity === 1} />
         </lineSegments>
       )}
     </mesh>
@@ -87,10 +98,6 @@ function primitiveMesh(p: Primitive): { geom: THREE.BufferGeometry; rotation: [n
   return { geom: g, rotation: rot };
 }
 
-function itemLocalAabb(item: Item): AABB {
-  return item.kind === "import" ? item.mesh.aabb : primitiveAabb(item.primitive);
-}
-
 function nearestAabbFace(p: Vec3, aabb: AABB): FaceAxis {
   const candidates: Array<{ face: FaceAxis; d: number }> = [
     { face: "-x", d: Math.abs(p[0] - aabb.min[0]) },
@@ -114,19 +121,7 @@ function faceFromNormal(normal: Vec3): FaceAxis {
 }
 
 function localPointForItem(item: Item, worldPoint: THREE.Vector3): Vec3 {
-  const deg = Math.PI / 180;
-  const euler = new THREE.Euler(
-    item.rotation[0] * deg,
-    item.rotation[1] * deg,
-    item.rotation[2] * deg,
-    "XYZ",
-  );
-  const matrix = new THREE.Matrix4().compose(
-    new THREE.Vector3(...item.position),
-    new THREE.Quaternion().setFromEuler(euler),
-    new THREE.Vector3(1, 1, 1),
-  );
-  const local = worldPoint.clone().applyMatrix4(matrix.invert());
+  const local = worldPoint.clone().applyMatrix4(itemWorldMatrix(item).invert());
   return [local.x, local.y, local.z];
 }
 
@@ -143,7 +138,7 @@ function itemWorldMatrix(item: Item): THREE.Matrix4 {
     item.rotation[0] * deg,
     item.rotation[1] * deg,
     item.rotation[2] * deg,
-    "XYZ",
+    "ZYX",
   );
   return new THREE.Matrix4().compose(
     new THREE.Vector3(...item.position),
@@ -177,27 +172,6 @@ function endpointWorldEscape(endpoint: ConnectionEndpoint, connection: Connectio
     surface[1] + worldNormal.y * (routeRadius(connection) + 0.75),
     surface[2] + worldNormal.z * (routeRadius(connection) + 0.75),
   ];
-}
-
-function itemWorldAabb(item: Item): AABB {
-  const local = itemLocalAabb(item);
-  const matrix = itemWorldMatrix(item);
-  const min: Vec3 = [Infinity, Infinity, Infinity];
-  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
-  for (const x of [local.min[0], local.max[0]]) {
-    for (const y of [local.min[1], local.max[1]]) {
-      for (const z of [local.min[2], local.max[2]]) {
-        const p = new THREE.Vector3(x, y, z).applyMatrix4(matrix);
-        min[0] = Math.min(min[0], p.x);
-        min[1] = Math.min(min[1], p.y);
-        min[2] = Math.min(min[2], p.z);
-        max[0] = Math.max(max[0], p.x);
-        max[1] = Math.max(max[1], p.y);
-        max[2] = Math.max(max[2], p.z);
-      }
-    }
-  }
-  return { min, max };
 }
 
 function expandAabb(box: AABB, amount: number): AABB {
@@ -446,33 +420,46 @@ function endpointFromHit(item: Item, event: ThreeEvent<PointerEvent | MouseEvent
   };
 }
 
-function ItemMesh({ item, onPickHover }: {
-  item: Item;
+interface PartView {
+  tool: HandleMode | null;
+  opacity: Record<string, number>;
+  measuring: boolean;
   onPickHover: (hit: ConnectionPickPoint | null) => void;
-}) {
+}
+
+function ItemMesh({ item, onPickHover, tool, opacity, measuring }: PartView & { item: Item }) {
+  const pivot = useRef<THREE.Group>(null);
+  const selected = useStore(s => s.sidebarTarget?.itemId === item.id);
   const visible = useStore((s) => s.showComponent);
   const connectionPick = useStore((s) => s.connectionPick);
   const addConnection = useStore((s) => s.addConnection);
   const setConnectionPickFirst = useStore((s) => s.setConnectionPickFirst);
   const cancelConnectionPick = useStore((s) => s.cancelConnectionPick);
+  const source = item.kind === "import" ? item.mesh : item.primitive;
   const geomData = useMemo(() => {
-    if (item.kind === "import") {
+    if ("positions" in source) {
       const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.BufferAttribute(item.mesh.positions, 3));
-      g.setIndex(new THREE.BufferAttribute(item.mesh.indices, 1));
+      g.setAttribute("position", new THREE.BufferAttribute(source.positions, 3));
+      g.setIndex(new THREE.BufferAttribute(source.indices, 1));
       g.computeVertexNormals();
       return { geom: g, rotation: [0, 0, 0] as [number, number, number] };
     }
-    return primitiveMesh(item.primitive);
+    return primitiveMesh(source);
+  }, [source]);
+  const pose = useMemo(() => {
+    const center = new THREE.Vector3(...aabbCenter(itemLocalAabb(item)));
+    const matrix = itemWorldMatrix(item);
+    return {
+      worldCenter: center.clone().applyMatrix4(matrix),
+      orientation: new THREE.Quaternion().setFromRotationMatrix(matrix),
+      offset: center.negate(),
+    };
   }, [item]);
-  if (!visible) return null;
+  const target = useStore(s => s.sidebarTarget?.check?.target);
+  const flagged = target?.kind === "parts" && target.ids.includes(item.id);
+  if (!visible && !flagged && !measuring) return null;
+  const alpha = flagged ? 0.82 : opacity[item.id] ?? 1;
   const color = item.kind === "import" ? "#4a8fe0" : "#c77";
-  const deg = Math.PI / 180;
-  const itemRot: [number, number, number] = [
-    item.rotation[0] * deg,
-    item.rotation[1] * deg,
-    item.rotation[2] * deg,
-  ];
   const pickHit = (event: ThreeEvent<PointerEvent | MouseEvent>) => endpointFromHit(item, event);
   const handlePointerMove = (event: ThreeEvent<PointerEvent>) => {
     if (!connectionPick.active) return;
@@ -482,9 +469,12 @@ function ItemMesh({ item, onPickHover }: {
     if (connectionPick.active) onPickHover(null);
   };
   const handleClick = (event: ThreeEvent<MouseEvent>) => {
-    if (!connectionPick.active) return;
-    if (event.nativeEvent.button !== 0) return;
+    if (measuring || event.nativeEvent.button !== 0 || event.delta > 4) return;
     event.stopPropagation();
+    if (!connectionPick.active) {
+      useStore.getState().revealPanel({ section: "Items", itemId: item.id });
+      return;
+    }
     const hit = pickHit(event);
     if (!connectionPick.first) {
       setConnectionPickFirst(hit);
@@ -504,26 +494,32 @@ function ItemMesh({ item, onPickHover }: {
     onPickHover(null);
   };
   return (
-    <group position={item.position} rotation={itemRot}>
-      <mesh
-        geometry={geomData.geom}
-        rotation={geomData.rotation}
-        onPointerMove={handlePointerMove}
-        onPointerOut={handlePointerOut}
-        onClick={handleClick}
-      >
-        <meshStandardMaterial color={color} roughness={0.5} />
-      </mesh>
-    </group>
+    <>
+      <group ref={pivot} position={pose.worldCenter} quaternion={pose.orientation}>
+        <mesh position={pose.offset}
+          geometry={geomData.geom}
+          rotation={geomData.rotation}
+          onPointerMove={handlePointerMove}
+          onPointerOut={handlePointerOut}
+          onClick={measuring ? undefined : handleClick}
+          renderOrder={flagged ? 7 : 0}
+        >
+          <meshStandardMaterial color={flagged ? "#ff573b" : selected ? "#53e3de" : color}
+            emissive={flagged ? "#be2316" : "#000000"} roughness={0.5}
+            transparent={alpha < 1} opacity={alpha} depthWrite={alpha === 1} depthTest={!flagged} />
+        </mesh>
+      </group>
+      {selected && tool && !connectionPick.active && <PartHandles pivot={pivot} item={item} mode={tool} />}
+    </>
   );
 }
 
-function Items({ onPickHover }: { onPickHover: (hit: ConnectionPickPoint | null) => void }) {
-  const items = useStore((s) => s.items);
-  return <>{items.map((it) => <ItemMesh key={it.id} item={it} onPickHover={onPickHover} />)}</>;
+function Items(props: PartView) {
+  const items = useStore(s => s.items);
+  return <>{items.map(item => <ItemMesh key={item.id} item={item} {...props} />)}</>;
 }
 
-function Generated() {
+function Generated({ lidLift = 0, measuring }: { lidLift?: number; measuring: boolean }) {
   const result = useStore((s) => s.result);
   const showBase = useStore((s) => s.showBase);
   const showLid = useStore((s) => s.showLid);
@@ -535,8 +531,10 @@ function Generated() {
   return (
     <>
       <ShellMesh data={result.base} color="#b66d24" edgeColor="#ffc36b" opacity={opacity} edgesVisible={showShellEdges} visible={showBase} />
-      <ShellMesh data={result.lid} color="#82bd56" edgeColor="#d3ff9b" opacity={opacity} edgesVisible={showShellEdges} visible={showLid} />
-      {showDebug && result.debug?.map((entry) => (
+      <group position={[0,0,lidLift]}>
+        <ShellMesh data={result.lid} color="#82bd56" edgeColor="#d3ff9b" opacity={opacity} edgesVisible={showShellEdges} visible={showLid} />
+      </group>
+      {!measuring && !lidLift && showDebug && result.debug?.map((entry) => (
         <DebugMeshView
           key={entry.key}
           data={entry.mesh}
@@ -659,7 +657,29 @@ function VirtualConnections() {
   );
 }
 
-export function Viewer() {
+export function Viewer({ layout }: { layout: PrintLayout | null }) {
+  const [mode, setMode] = useState<"assembly" | "base" | "print" | "exploded">("assembly");
+  const [spacing, setSpacing] = useState(1);
+  const [opacity, setOpacity] = useState<Record<string, number>>({});
+  const [measuring, setMeasuring] = useState(false);
+  const [partsOnly, setPartsOnly] = useState(false);
+  const [snap, setSnap] = useState(false);
+  // The canvas has its own React root. A pointer event can arrive before its
+  // next render even though the toolbar has already committed the toggle.
+  const snapActive = useRef(snap);
+  useLayoutEffect(() => { snapActive.current = snap; }, [snap]);
+  const [points, setPoints] = useState<Vec3[]>([]);
+  const check = useStore(s => s.sidebarTarget?.check);
+  const reveal = useStore(s => s.revealPanel);
+  const items = useStore(s => s.items);
+  const [tool, setTool] = useState<HandleMode>("translate");
+  const pick = useStore(s => s.cutoutPick);
+  const pickCutout = useStore(s => s.pickCutout);
+  const opening = useStore(s => s.cutouts.find(c => c.id === s.sidebarTarget?.cutoutId));
+  const selected = useStore(s => s.items.find(it => it.id === s.sidebarTarget?.itemId));
+  const [frame, setFrame] = useState(0);
+  const result = useStore(s => s.result);
+  const hasItems = items.length > 0;
   const ref = useRef<HTMLDivElement>(null);
   const [hoverPick, setHoverPick] = useState<ConnectionPickPoint | null>(null);
   const connectionPickActive = useStore((s) => s.connectionPick.active);
@@ -668,12 +688,127 @@ export function Viewer() {
   const generating = useStore((s) => s.generating);
   const error = useStore((s) => s.error);
   const showGrid = useStore((s) => s.showGrid);
-  const gridZ = useStore((s) => s.result ? s.result.outer.min[2] - 0.2 : 0);
+  const showComponent = useStore(s => s.showComponent);
+  useEffect(() => {
+    if (connectionPickActive || pick || opening || check || !hasItems) {
+      setMode("assembly");
+      setMeasuring(false);
+    }
+    if ((connectionPickActive || pick) && check) reveal(null);
+    if (!hasItems) setOpacity({});
+  }, [connectionPickActive, pick, opening, check, hasItems, reveal]);
+  useEffect(() => {
+    setPoints([]);
+  }, [result, measuring, partsOnly, mode, layout?.axis]);
+  useEffect(() => {
+    if (!pick && !measuring && !check) return;
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (pick) pickCutout(null);
+      if (measuring) setMeasuring(false);
+      if (check) reveal(null);
+    };
+    window.addEventListener("keydown", cancel);
+    return () => window.removeEventListener("keydown", cancel);
+  }, [pick, pickCutout, measuring, check, reveal]);
+  const layers = useMemo(() => mode === "exploded" && result ? {
+    base: computeAabb(result.base.positions), lid: computeAabb(result.lid.positions),
+  } : null, [mode, result]);
+  const exploded = useMemo(() => layers && items.length ?
+    explodedLayout(layers.base, layers.lid, items, spacing) : null, [layers, items, spacing]);
+  const measureClick = (e: ThreeEvent<MouseEvent>) => {
+    const point = surfacePoint(e, snapActive.current);
+    if (point) setPoints(old => old.length === 1 ? [...old, point] : [point]);
+  };
+  const editing = !connectionPickActive && !pick && opening && result ? { cutout: opening, result } : null;
+  const baseOnly = mode === "base" && !connectionPickActive && result;
+  const plate = mode === "print" && !connectionPickActive ? layout : null;
+  const baseBounds = useMemo(() => baseOnly ? computeAabb(baseOnly.base.positions) : null, [baseOnly]);
+  const bounds = plate?.bounds ?? baseBounds ?? exploded?.bounds ?? result?.outer;
+  const gridZ = (bounds?.min[2] ?? 0) - 0.2;
   const busyLabel = importing ? (importLabel ?? "Loading model") : generating ? "Generating enclosure" : null;
   return (
-    <div ref={ref} style={{ width: "100%", height: "100%", cursor: connectionPickActive ? "crosshair" : "default", position: "relative", touchAction: "none" }}>
+    <div ref={ref} style={{ width: "100%", height: "100%", cursor: connectionPickActive || pick || measuring ? "crosshair" : "default", position: "relative", touchAction: "none" }}>
       <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-      {busyLabel && (
+      {editing && <CutoutEditor key={editing.cutout.id} {...editing} />}
+      {bounds && !connectionPickActive && !editing && <>
+        <div className="view-tools" role="group" aria-label="Viewport">
+          {pick ? <>
+            <button aria-pressed={pick === "rect"} onClick={() => pickCutout("rect")}>Rectangle</button>
+            <button aria-pressed={pick === "circle"} onClick={() => pickCutout("circle")}>Circle</button>
+            <button onClick={() => pickCutout(null)}>Cancel</button>
+          </> : measuring ? <>
+            <button aria-pressed={snap} onClick={() => setSnap(v => !v)}>Snap to vertex</button>
+            {mode === "assembly" && <button aria-pressed={partsOnly} onClick={() => setPartsOnly(v => !v)}>Parts only</button>}
+            <button disabled={!points.length} onClick={() => setPoints([])}>Clear</button>
+            <button onClick={() => setMeasuring(false)}>Done</button>
+          </> : check ? <>
+            <button onClick={() => setFrame(f => f+1)}>Fit view</button>
+            <button onClick={() => {
+              const t = check.target;
+              if (t.kind === "openings") reveal({ section: "Cutouts", cutoutId: t.ids[0] });
+              else if (t.kind === "parts" || t.kind === "posts") {
+                useStore.getState().setVisibility("showComponent", true);
+                reveal({ section: "Items", itemId: t.kind === "posts" ? t.id : t.ids[0] });
+              } else reveal({ section: t.kind === "floor" || t.kind === "roof" ? "Case" : "Lid" });
+            }}>{check.target.kind === "openings" ? "Edit opening" :
+              check.target.kind === "parts" || check.target.kind === "posts" ? "Edit part" : "Edit settings"}</button>
+            <button onClick={() => reveal(null)}>Done</button>
+          </> : <>
+            <button aria-pressed={mode === "assembly"} onClick={() => setMode("assembly")}>Assembly</button>
+            <button aria-pressed={!!exploded} onClick={() => setMode("exploded")}>Exploded</button>
+            <button aria-pressed={!!baseOnly} onClick={() => setMode("base")}>Base only</button>
+            <button aria-pressed={!!plate} onClick={() => setMode("print")}>Print layout</button>
+            <button onClick={() => setFrame(f => f+1)}>Fit view</button>
+            {!exploded && <button disabled={generating} onClick={() => {
+              reveal(null);
+              setPartsOnly(false);
+              setMeasuring(true);
+            }}>Measure</button>}
+            {mode === "assembly" && <button disabled={generating} onClick={() => pickCutout("rect")}>Cutout</button>}
+          </>}
+        </div>
+        {pick ? <div className="readout">Click a flat exterior face · Drag to orbit</div>
+          : measuring ? <MeasureReadout points={points} />
+          : check ? <div className="readout issue" role="status"><span>Highlighted in red</span>{check.message}</div>
+          : !generating && <div className="readout" data-part={!!selected && showComponent && !plate && !baseOnly}>
+          {exploded ? <>
+            <span>Exploded view</span>
+            <label className="view-slider">Spacing
+              <input aria-label="Exploded spacing" type="range" min="0.2" max="2" step="0.1" value={spacing}
+                onChange={e => setSpacing(Number(e.target.value))} />
+            </label>
+          </> : <>
+            <span>{plate ? "Print layout" : baseOnly ? "Base" : "Enclosure"} · XYZ</span>
+            <div className="case-dimensions">{dimensions(aabbSize(bounds))}</div>
+          </>}
+          {!plate && !baseOnly && showComponent && (selected ? <>
+            {items.length > 1 && <select aria-label="Selected part" className="part-choice" value={selected.id}
+              onChange={e => reveal({ section: "Items", itemId: e.target.value })}>
+              {items.map((it,i) => <option key={it.id} value={it.id}>{i+1} · {it.name}</option>)}
+            </select>}
+            <label className="view-slider">Opacity
+              <input type="range" aria-label="Part opacity" min={0.1} max={1} step={0.05}
+                value={opacity[selected.id] ?? 1}
+                onChange={e => setOpacity({ ...opacity, [selected.id]: Number(e.target.value) })} />
+              {Math.round((opacity[selected.id] ?? 1)*100)}%
+            </label>
+            <div className="tool-row">
+              {!exploded && <>
+                <button aria-pressed={tool === "translate"} onClick={() => setTool("translate")}>Move</button>
+                <button aria-pressed={tool === "rotate"} onClick={() => setTool("rotate")}>Rotate</button>
+              </>}
+              <button onClick={() => reveal(null)}>Done</button>
+            </div>
+            {!exploded && <>
+              <SnapStep rotation={tool === "rotate"} />
+              {selected.mounts && tool === "rotate" && <small>PCB standoffs keep this part flat.</small>}
+              {selected.flushFace && <small>Moving releases wall flush.</small>}
+            </>}
+          </> : <small>{exploded ? "Click a part to inspect" : "Click a part to edit"}</small>)}
+        </div>}
+      </>}
+      {busyLabel && !editing && (
         <div style={busyOverlayStyle}>
           <div style={spinnerStyle} />
           <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
@@ -707,6 +842,7 @@ export function Viewer() {
         </div>
       )}
       <Canvas
+        onPointerMissed={() => { if (!measuring && !check) reveal(null); }}
         camera={{ position: [80, -80, 80], fov: 45, near: 0.1, far: 5000, up: [0, 0, 1] }}
         shadows="soft"
         gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.08 }}
@@ -728,9 +864,11 @@ export function Viewer() {
           shadow-camera-bottom={-120}
         />
         <directionalLight position={[-100, 80, 50]} intensity={0.22} />
-        {showGrid && (
+        {showGrid && !editing && (
           <Grid
             args={[500, 500]}
+            cellColor="#30353c"
+            sectionColor="#54514c"
             cellSize={5}
             sectionSize={25}
             fadeDistance={400}
@@ -739,14 +877,43 @@ export function Viewer() {
             rotation={[Math.PI / 2, 0, 0]}
           />
         )}
-        <Items onPickHover={setHoverPick} />
-        <Generated />
-        <VirtualConnections />
-        <PickIndicators hover={hoverPick} />
+        {bounds && !editing && <FrameView key={plate ? "plate-" + plate.axis : check?.message ?? mode}
+          inspection={!!baseOnly || !!plate} spacing={exploded ? spacing : undefined} bounds={bounds} request={frame} />}
+        <group onClick={measuring ? measureClick : undefined}>
+          {editing ? <>
+            <FaceCamera {...editing} />
+            <ShellMesh data={editing.result.base} color="#bb7436" edgeColor="#ffe4bc" opacity={1} edgesVisible visible />
+            <ShellMesh data={editing.result.lid} color="#70ae79" edgeColor="#ceffd4" opacity={1} edgesVisible visible />
+          </> : pick && result ? (
+            <FacePicker key={pick} shape={pick} result={result}>
+              <ShellMesh data={result.base} color="#d98b41" edgeColor="#ffc36b" opacity={1} edgesVisible={false} visible />
+              <ShellMesh data={result.lid} color="#91c96b" edgeColor="#d3ff9b" opacity={1} edgesVisible={false} visible />
+            </FacePicker>
+          ) : baseOnly ? (
+            <ShellMesh data={baseOnly.base} color="#e79b51" edgeColor="#ffe3b8" opacity={1} edgesVisible visible />
+          ) : plate ? <>
+            <ShellMesh data={plate.base} color="#d98b41" edgeColor="#ffc36b" opacity={1} edgesVisible={false} visible />
+            <ShellMesh data={plate.lid} color="#91c96b" edgeColor="#d3ff9b" opacity={1} edgesVisible={false} visible />
+          </> : <>
+            <group position={[0,0,exploded?.lift ?? 0]}>
+              {(!measuring || partsOnly) && <Items opacity={opacity} measuring={measuring}
+                tool={exploded || measuring ? null : tool} onPickHover={setHoverPick} />}
+            </group>
+            {(!measuring || !partsOnly) && <Generated measuring={measuring} lidLift={exploded?.lidLift} />}
+            {!exploded && !measuring && !check && <>
+              <VirtualConnections />
+              <PickIndicators hover={hoverPick} />
+            </>}
+          </>}
+        </group>
+        {measuring && <Ruler points={points} />}
+        {check && result && !generating && <CheckHighlight target={check.target} result={result} />}
+        {!editing && <>
         <OrbitControls makeDefault />
         <GizmoHelper alignment="bottom-right" margin={[72, 72]}>
           <GizmoViewport axisColors={["#ff5555", "#55ff55", "#5599ff"]} labelColor="white" />
         </GizmoHelper>
+        </>}
       </Canvas>
     </div>
   );
@@ -755,7 +922,9 @@ export function Viewer() {
 const busyOverlayStyle: React.CSSProperties = {
   position: "absolute",
   left: "50%",
-  top: 18,
+  top: 68,
+  width: "max-content",
+  maxWidth: "80%",
   transform: "translateX(-50%)",
   zIndex: 4,
   display: "flex",

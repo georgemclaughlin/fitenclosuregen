@@ -1,5 +1,8 @@
-import { useEffect } from "react";
+import "./ui/workspace.css";
+import { printLayout } from "./io/printLayout";
+import { useMemo, useState, useEffect } from "react";
 import { Viewer } from "./ui/Viewer";
+import { ProjectControls } from "./ui/ProjectControls";
 import { Sidebar } from "./ui/Sidebar";
 import { FileDrop } from "./ui/FileDrop";
 import { useStore } from "./state/store";
@@ -9,6 +12,13 @@ import type { ItemRequest } from "./cad/types";
 import { useProjectPersistence } from "./project/useProjectPersistence";
 
 export function App() {
+  const [focus, setFocus] = useState(false);
+  const target = useStore(s => s.sidebarTarget);
+  useEffect(() => { if (target) setFocus(false); }, [target]);
+  const [axis, setAxis] = useState<0 | 1>(0);
+  const result = useStore(s => s.result);
+  const busy = useStore(s => s.generating || s.importing);
+  const layout = useMemo(() => result ? printLayout(result.base, result.lid, axis) : null, [result, axis]);
   const projectReady = useProjectPersistence();
   const items = useStore((s) => s.items);
   const params = useStore((s) => s.params);
@@ -38,6 +48,7 @@ export function App() {
             return {
               id: it.id,
               kind: "import",
+              mounts: it.mounts,
               position: it.position,
               rotation: it.rotation,
               aabb: it.mesh.aabb,
@@ -50,6 +61,7 @@ export function App() {
           return {
             id: it.id,
             kind: "primitive",
+            mounts: it.mounts,
             position: it.position,
             rotation: it.rotation,
             aabb: primitiveAabb(it.primitive),
@@ -59,9 +71,11 @@ export function App() {
           };
         });
         const res = await generate({ items: reqItems, params, cutouts, connections });
+        if (!res.base.indices.length || !res.lid.indices.length) throw new Error("Empty base or lid. Check dimensions and cutouts.");
         if (!cancelled) setResult(res);
       } catch (e) {
         if (!cancelled && !(e instanceof GenerationSupersededError)) {
+          setResult(null);
           setError((e as Error).message);
         }
       } finally {
@@ -75,43 +89,13 @@ export function App() {
   }, [projectReady, items, params, cutouts, connections, setResult, setGenerating, setError]);
 
   return (
-    <div className="app-shell">
-      <style>{`
-        .app-shell {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr) 340px;
-          height: 100%;
-          width: 100%;
-          overflow: hidden;
-        }
-        .viewer-pane {
-          position: relative;
-          min-width: 0;
-          min-height: 0;
-          overflow: hidden;
-        }
-        @media (max-width: 760px) {
-          .app-shell {
-            grid-template-columns: minmax(0, 1fr);
-            grid-template-rows: minmax(44vh, 1fr) minmax(250px, 42vh);
-          }
-          .app-sidebar {
-            border-left: 0 !important;
-            border-top: 1px solid #3b3328;
-            padding: 10px !important;
-          }
-        }
-        @media (max-width: 480px) {
-          .app-shell {
-            grid-template-rows: minmax(38vh, 1fr) minmax(280px, 48vh);
-          }
-        }
-      `}</style>
+    <div className={focus ? "app-shell focused" : "app-shell"}>
+      <ProjectControls focus={focus} toggleFocus={() => setFocus(v => !v)} />
       <div className="viewer-pane">
-        <Viewer />
+        <Viewer layout={layout} />
         {projectReady && items.length === 0 && <FileDrop />}
       </div>
-      <Sidebar />
+      <Sidebar layout={busy ? null : layout} axis={axis} setAxis={setAxis} />
     </div>
   );
 }

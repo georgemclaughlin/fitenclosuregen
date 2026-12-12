@@ -1,3 +1,4 @@
+import { defaultScrews, screwCenters } from "./lidScrews";
 import { describe, expect, it } from "vitest";
 import { computeAabb, transformedAabb } from "./bbox";
 import { computeCombinedAabbWithFlush } from "./flush";
@@ -940,5 +941,145 @@ describe("generate flushed cutouts", () => {
       expect(connectedComponents(result.base.positions, result.base.indices).length).toBe(1);
       expect(connectedComponents(result.lid.positions, result.lid.indices).length).toBe(1);
     }
+  });
+});
+
+describe("PCB standoffs", () => {
+  const board = makePrimitiveRequest("pcb", { kind: "box", size: [40, 24, 2] }, [10, -2, 1]);
+  const mounts = { pitchX: 32, pitchY: 16, height: 5, diameter: 6, bore: 2.5, through: false, offsetX: 0, offsetY: 0 };
+  it.each([false, true])("fuses posts, clears the underside and cuts the bore (through=%s)", async through => {
+    const result = await generate({ items: [{ ...board, mounts: { ...mounts, through } }], params, cutouts: [] });
+    expect(result.outer.min[2]).toBeCloseTo(-6.6);
+    const { base } = result;
+    expect(connectedComponents(base.positions, base.indices)).toHaveLength(1);
+    expect(meshContainsPoint(base, [10, -2, -3])).toBe(false);
+    for (const x of [-6, 26]) for (const y of [-10, 6]) {
+      expect(meshContainsPoint(base, [x + 2, y, -0.02])).toBe(true);
+      expect(meshContainsPoint(base, [x + 2, y, 0.02])).toBe(false);
+      expect(meshContainsPoint(base, [x, y, -2])).toBe(false);
+      expect(meshContainsPoint(base, [x, y, -5.8])).toBe(!through);
+    }
+  });
+  it("places posts relative to a non-centered imported board with rounded shell corners", async () => {
+    const box: AABB = { min: [5, 10, 2], max: [45, 34, 4] };
+    const item = makeImportRequest("mounted-import", mergeBoxes([box]), box, [-5, -10, -2]);
+    const { base } = await generate({ items: [{ ...item, mounts }], params: defaultParams, cutouts: [] });
+    expect(meshContainsPoint(base, [4, 4, -2])).toBe(false);
+    expect(meshContainsPoint(base, [6, 4, -2])).toBe(true);
+    expect(meshContainsPoint(base, [20, 12, -2])).toBe(false);
+    expect(connectedComponents(base.positions, base.indices)).toHaveLength(1);
+  });
+  it("rotates offsets with the board", async () => {
+    const item: ItemRequest = { ...board, rotation: [0, 0, 90], mounts: { ...mounts, offsetX: 1 } };
+    const { base } = await generate({ items: [item], params, cutouts: [] });
+    expect(meshContainsPoint(base, [2, 15, -3])).toBe(false);
+    expect(meshContainsPoint(base, [4, 15, -3])).toBe(true);
+  });
+  it("rejects posts that would overwrite a component, cutout or hole wall", async () => {
+    const item = { ...board, mounts };
+    const obstacle = makePrimitiveRequest("lower", { kind: "box", size: [3, 3, 2] }, [-6, -10, -3]);
+    await expect(generate({ items: [item, obstacle], params, cutouts: [] })).rejects.toThrow(/another part/);
+    await expect(generate({ items: [item], params, cutouts: [
+      { id: "slot", face: "-z", shape: "rect", u: 6.5, v: 6.5, w: 4, h: 4 },
+    ] })).rejects.toThrow(/cutout/);
+    await expect(generate({ items: [{ ...item, mounts: { ...mounts, bore: 6 } }], params, cutouts: [] })).rejects.toThrow(/diameter/);
+  });
+});
+
+describe("screw-fastened lids", () => {
+  const item = makePrimitiveRequest("board", { kind: "box", size: [48, 28, 12] }, [0, 0, 0]);
+  const geom = buildEnclosureGeometry(item.aabb, defaultParams);
+  it.each(["x", "y"] as const)("aligns the holes and fuses the bosses on both %s walls", async sides => {
+    const screws = { ...defaultScrews, sides };
+    const { base, lid, outer, wallOuter } = await generate({
+      items: [item], params: { ...defaultParams, screws }, cutouts: [],
+    });
+    const axis = sides === "x" ? 0 : 1;
+    expect(outer.max[axis] - geom.interfaceOuter.max[axis]).toBeCloseTo(7.8);
+    expect(wallOuter).toEqual(geom.interfaceOuter);
+    for (const part of [base, lid]) {
+      expect(connectedComponents(part.positions, part.indices)).toHaveLength(1);
+      expect(computeAabb(part.positions).max[axis]).toBeCloseTo(outer.max[axis]);
+    }
+    for (const [x, y] of screwCenters(screws, geom.interfaceOuter, geom.splitZ)) {
+      const z = geom.splitZ;
+      expect(meshContainsPoint(base, [x, y, z - 0.5])).toBe(false);
+      expect(meshContainsPoint(base, [x, y, z - screws.depth + 0.1])).toBe(false);
+      expect(meshContainsPoint(base, [x, y, z - screws.depth - 0.1])).toBe(true);
+      expect(meshContainsPoint(base, [x + 1.5, y, z - 1])).toBe(true);
+      expect(meshContainsPoint(lid, [x + 1.5, y, z + 1])).toBe(false);
+      expect(meshContainsPoint(lid, [x, y, outer.max[2] - 0.1])).toBe(false);
+      expect(meshContainsPoint(lid, [x + 2, y, z + 1])).toBe(true);
+    }
+  });
+  it("rejects inaccessible bosses and pilots through the floor", async () => {
+    const params = { ...defaultParams, screws: defaultScrews };
+    await expect(generate({ items: [item], params, cutouts: [
+      { id: "slot", face: "-y", shape: "rect", u: 5, v: 6, w: 6, h: 4 },
+    ] })).rejects.toThrow(/overlaps an opening/);
+    await expect(generate({ items: [item], params: { ...params, screws: { ...defaultScrews, depth: 100 } }, cutouts: [] }))
+      .rejects.toThrow(/pilot depth/);
+  });
+  it("opens the whole lid thickness and preserves the opposite floor", async () => {
+    const params = { ...defaultParams, lidFrac: 0.6, wall: 1 };
+    const { outer, splitZ } = buildEnclosureGeometry(item.aabb, params);
+    const result = await generate({ items: [item], params, cutouts: [
+      { id: "vent", face: "+z", shape: "circle", w: 5, h: 5, u: -outer.min[0], v: -outer.min[1] },
+    ] });
+    expect(meshContainsPoint(result.lid, [0, 0, splitZ + 0.1])).toBe(false);
+    expect(meshContainsPoint(result.lid, [3, 0, splitZ + 0.1])).toBe(true);
+    expect(meshContainsPoint(result.base, [0, 0, outer.min[2] + 0.5])).toBe(true);
+  });
+});
+
+describe("hardware pockets and design checks", () => {
+  const item = makePrimitiveRequest("sensor", { kind: "box", size: [48, 28, 12] }, [0, 0, 0]);
+  const screws = { ...defaultScrews, insert: { diameter: 4.2, depth: 5 }, recess: { diameter: 6, depth: 2 } };
+  const request = { items: [item], params: { ...defaultParams, screws }, cutouts: [] };
+  const geom = buildEnclosureGeometry(item.aabb, defaultParams);
+
+  it("cuts both pockets to depth and preserves the seating shoulder on every boss", async () => {
+    const { base, lid, warnings } = await generate(request);
+    expect(warnings).toEqual([]);
+    const top = geom.outer.max[2];
+    for (const [x,y] of screwCenters(screws, geom.interfaceOuter, geom.splitZ)) {
+      expect(meshContainsPoint(base, [x+2, y, geom.splitZ-4.9])).toBe(false);
+      expect(meshContainsPoint(base, [x+2.2, y, geom.splitZ-4.9])).toBe(true);
+      expect(meshContainsPoint(base, [x, y, geom.splitZ-5.1])).toBe(true);
+      expect(meshContainsPoint(lid, [x+2.9, y, top-1.9])).toBe(false);
+      expect(meshContainsPoint(lid, [x+3.1, y, top-1.9])).toBe(true);
+      expect(meshContainsPoint(lid, [x+2.9, y, top-2.1])).toBe(true);
+      expect(meshContainsPoint(lid, [x, y, top-2.1])).toBe(false);
+    }
+  });
+
+  it("rejects excess depth, a missing shoulder and holes that cross into the case", () => {
+    const check = (patch: Partial<typeof screws>) => () =>
+      screwCenters({ ...screws, ...patch }, geom.interfaceOuter, geom.splitZ);
+    expect(check({ insert: { diameter: 4, depth: 20 } })).toThrow(/insert depth/);
+    expect(check({ recess: { diameter: 6, depth: 5 } })).toThrow(/head recess depth/);
+    expect(check({ recess: { diameter: 3, depth: 1 } })).toThrow(/wider/);
+    expect(check({ insert: { diameter: 7, depth: 4 } })).toThrow(/boss diameter/);
+  });
+
+  it("distinguishes touching and separate solids from real overlaps", async () => {
+    const other = makePrimitiveRequest("cell", { kind: "cylinder", axis: "z", radius: 5, height: 8 }, [0,0,0]);
+    const check = async (position: Vec3) => (await generate({ ...request, items: [item, { ...other, position }] })).collisions;
+    expect(await check([29,0,0])).toEqual([]);
+    expect(await check([28,18,0])).toEqual([]);
+    expect(await check([27,16,0])).toEqual([{ a: item.id, b: other.id, approximate: false }]);
+    const imported = makeImportRequest("board", mergeBoxes([item.aabb]), item.aabb, [0,0,0]);
+    expect((await generate({ ...request, items: [imported, other] })).collisions)
+      .toEqual([{ a: "board", b: other.id, approximate: true }]);
+  });
+
+  it("detects a severed snap tab", async () => {
+    const tab = geom.snapTabs!.find(t => t.min[1] > 0)!;
+    const { warnings } = await generate({ items: [item], params: defaultParams, cutouts: [{
+      face: "+y", id: "slot", shape: "rect", w: 4, h: 3,
+      u: (tab.min[0]+tab.max[0])/2 - geom.outer.min[0],
+      v: (tab.min[2]+tab.max[2])/2 - geom.outer.min[2],
+    }] });
+    expect(warnings).toContainEqual({ message: expect.stringMatching(/snap tab/), target: { kind: "openings", ids: ["slot"] } });
   });
 });

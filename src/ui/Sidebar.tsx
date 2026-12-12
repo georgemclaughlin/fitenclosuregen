@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { formatNumber, NumField } from "./NumField";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { itemWorldAabb, stackItemRelativePosition } from "../cad/layout";
 import { overlappingItemIds, useStore } from "../state/store";
 import type {
@@ -14,13 +15,14 @@ import type {
   SnapPlacement,
   Vec3,
 } from "../cad/types";
-import { combineForPrint, downloadStl } from "../io/exporters";
+import { PrintPanel } from "./PrintPanel";
 import { BATTERY_PRESETS, PRIMITIVE_DEFAULTS, primitiveAabb, primitiveSize } from "../cad/presets";
 import { loadComponent } from "../io/loaders";
-import { ProjectControls } from "./ProjectControls";
+import { ScrewEditor } from "./ScrewEditor";
+import { MountEditor } from "./MountEditor";
 
 type NumericParamKey = {
-  [K in keyof EnclosureParams]: EnclosureParams[K] extends number ? K : never;
+  [K in keyof EnclosureParams]-?: EnclosureParams[K] extends number ? K : never;
 }[keyof EnclosureParams];
 
 const paramDefs: Array<{
@@ -50,13 +52,16 @@ const SNAP_PLACEMENTS: Array<{ value: SnapPlacement; label: string }> = [
   { value: "-y", label: "-Y side" },
 ];
 
-export function Sidebar() {
+export function Sidebar(print: React.ComponentProps<typeof PrintPanel>) {
   const items = useStore((s) => s.items);
   const params = useStore((s) => s.params);
   const setParam = useStore((s) => s.setParam);
   const addImport = useStore((s) => s.addImport);
   const addPrimitive = useStore((s) => s.addPrimitive);
   const cutouts = useStore((s) => s.cutouts);
+  const pickCutout = useStore(s => s.pickCutout);
+  const activeCutout = useStore(s => s.sidebarTarget?.cutoutId);
+  const reveal = useStore(s => s.revealPanel);
   const addCutout = useStore((s) => s.addCutout);
   const updateCutout = useStore((s) => s.updateCutout);
   const removeCutout = useStore((s) => s.removeCutout);
@@ -88,32 +93,21 @@ export function Sidebar() {
   const lidParamDefs = paramDefs.filter((d) => !caseParamKeys.has(d.key));
 
   return (
-    <div className="app-sidebar" style={sidebarStyle}>
-      <div style={brandCardStyle}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <div style={brandMarkStyle}>DF</div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            <h2 style={{ margin: 0, fontSize: 19, letterSpacing: -0.3 }}>DropFit Studio</h2>
-            <div style={{ fontSize: 11, color: "#a89d8c" }}>Drop-in electronics enclosures</div>
-          </div>
-        </div>
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
-          <span style={brandPillStyle}>STL export</span>
-          <span style={brandPillStyle}>snap-fit</span>
-          <span style={brandPillStyle}>wire routing</span>
-        </div>
-      </div>
-
-      <Section title="Project" summary="portable + autosaved">
-        <ProjectControls />
-      </Section>
-
+    <aside id="tools">
+      <nav className="jumps" aria-label="Jump to tools">
+        {(["Items", "Case", "Lid", "Cutouts", "Connections", "Visibility"] as const).map(section =>
+          <button key={section} title={section} onClick={() => useStore.getState().revealPanel({ section })}>
+            {section === "Connections" ? "Wires" : section === "Visibility" ? "View" : section}
+          </button>
+        )}
+      </nav>
+      <div className="app-sidebar">
       <Section title="Items" summary={`${items.length} item${items.length === 1 ? "" : "s"}`}>
         <AddControls
           onImport={(name, mesh) => addImport(name, mesh)}
           onPrimitive={(name, p) => addPrimitive(name, p)}
         />
-        {items.length === 0 && <div style={{ color: "#888", fontSize: 12 }}>No items yet.</div>}
+        {items.length === 0 && <div style={{ color: "#a3adbb", fontSize: 12 }}>No items yet.</div>}
         <ItemList />
       </Section>
 
@@ -131,7 +125,7 @@ export function Sidebar() {
         ))}
       </Section>
 
-      <Section title="Lid" summary={params.snapFit ? "snap-fit enabled" : "standard lip"}>
+      <Section title="Lid" summary={params.screws ? "4 screws" : params.snapFit ? "snap-fit enabled" : "standard lip"}>
         {lidParamDefs.map((d) => (
           <Slider
             key={d.key}
@@ -143,6 +137,7 @@ export function Sidebar() {
             onChange={(v) => setParam(d.key, v)}
           />
         ))}
+        <ScrewEditor />
         <Checkbox label="Snap-fit lid" checked={params.snapFit} onChange={(v) => setParam("snapFit", v)} />
         {params.snapFit && (
           <label style={{ fontSize: 12, display: "flex", gap: 6, alignItems: "center" }}>
@@ -161,21 +156,18 @@ export function Sidebar() {
       </Section>
 
       <Section title="Cutouts" summary={`${cutouts.length} cutout${cutouts.length === 1 ? "" : "s"}`}>
-        <button style={btn} onClick={() => {
-          const c: Cutout = {
-            id: crypto.randomUUID(),
-            face: "+x",
-            u: 10, v: 5,
-            w: 9, h: 4,
-            shape: "rect",
-          };
-          addCutout(c);
-        }}>Add cutout</button>
-        {cutouts.length === 0 && <div style={{ color: "#888", fontSize: 12 }}>None yet.</div>}
+        <div className="tool-row">
+          <button className="primary" disabled={!result || generating} onClick={() => pickCutout("rect")}>Place on face</button>
+          <button style={btn} onClick={() => addCutout({
+            id: crypto.randomUUID(), face: "+x", u: 10, v: 5, w: 9, h: 4, shape: "rect",
+          })}>Add cutout</button>
+        </div>
+        {cutouts.length === 0 && <div style={{ color: "#a3adbb", fontSize: 12 }}>None yet.</div>}
         {cutouts.map((c) => (
-          <div key={c.id} style={{ padding: 8, background: "#222", borderRadius: 6, display: "flex", flexDirection: "column", gap: 4 }}>
+          <div key={c.id} id={`cutout-${c.id}`} tabIndex={-1} style={{ padding: 8, background: "var(--card)", borderRadius: 6, display: "flex", flexDirection: "column", gap: 4 }}>
             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
               <select
+                aria-label="Cutout face"
                 value={c.face}
                 onChange={(e) => updateCutout(c.id, { face: e.target.value as FaceAxis })}
                 style={sel}
@@ -183,6 +175,7 @@ export function Sidebar() {
                 {FACES.map((f) => <option key={f} value={f}>{f}</option>)}
               </select>
               <select
+                aria-label="Cutout shape"
                 value={c.shape}
                 onChange={(e) => updateCutout(c.id, { shape: e.target.value as Cutout["shape"] })}
                 style={sel}
@@ -190,12 +183,21 @@ export function Sidebar() {
                 <option value="rect">rect</option>
                 <option value="circle">circle</option>
               </select>
-              <button style={{ ...btn, marginLeft: "auto", background: "#833" }} onClick={() => removeCutout(c.id)}>×</button>
+              <button disabled={!result} aria-pressed={activeCutout === c.id}
+                onClick={() => reveal(activeCutout === c.id ? null : { section: "Cutouts", cutoutId: c.id })}>
+                Edit face
+              </button>
+              <button style={{ ...btn, marginLeft: "auto", background: "#833" }} aria-label={`Remove cutout on ${c.face}`} onClick={() => removeCutout(c.id)}>×</button>
             </div>
+            <small className="hint">Center U / V from the face minimum · mm</small>
             <NumField label="u" value={c.u} step={0.1} onChange={(v) => updateCutout(c.id, { u: v })} />
             <NumField label="v" value={c.v} step={0.1} onChange={(v) => updateCutout(c.id, { v: v })} />
-            <NumField label="w" value={c.w} step={0.1} onChange={(v) => updateCutout(c.id, { w: v })} />
-            <NumField label="h" value={c.h} step={0.1} onChange={(v) => updateCutout(c.id, { h: v })} />
+            {c.shape === "circle" ? (
+              <NumField positive label="Ø" value={Math.min(c.w, c.h)} step={0.1} onChange={v => updateCutout(c.id, { w: v, h: v })} />
+            ) : <>
+            <NumField positive label="w" value={c.w} step={0.1} onChange={(v) => updateCutout(c.id, { w: v })} />
+            <NumField positive label="h" value={c.h} step={0.1} onChange={(v) => updateCutout(c.id, { h: v })} />
+            </>}
           </div>
         ))}
       </Section>
@@ -217,8 +219,8 @@ export function Sidebar() {
             <button style={{ ...smallBtn, marginTop: 6, width: "100%" }} onClick={cancelConnectionPick}>Cancel picking</button>
           </div>
         )}
-        {items.length === 0 && <div style={{ color: "#888", fontSize: 12 }}>Add an item first.</div>}
-        {connections.length === 0 && items.length > 0 && <div style={{ color: "#888", fontSize: 12 }}>None yet.</div>}
+        {items.length === 0 && <div style={{ color: "#a3adbb", fontSize: 12 }}>Add an item first.</div>}
+        {connections.length === 0 && items.length > 0 && <div style={{ color: "#a3adbb", fontSize: 12 }}>None yet.</div>}
         {connections.map((c) => (
           <ConnectionEditor
             key={c.id}
@@ -245,7 +247,7 @@ export function Sidebar() {
             <Checkbox label="Front relief" checked={debugVisibility.relief} onChange={(v) => setDebugVisibility("relief", v)} />
             <Checkbox label="Flush cutout" checked={debugVisibility.cutout} onChange={(v) => setDebugVisibility("cutout", v)} />
             <Checkbox label="Connections" checked={debugVisibility.connection} onChange={(v) => setDebugVisibility("connection", v)} />
-            <div style={{ fontSize: 11, color: "#888", lineHeight: 1.4 }}>
+            <div style={{ fontSize: 11, color: "#a3adbb", lineHeight: 1.4 }}>
               Pink = fit cavity, yellow = access pockets, orange = front relief, cyan = flushed wall cutout, green = connections.
             </div>
           </>
@@ -253,22 +255,8 @@ export function Sidebar() {
         <Slider label="Shell opacity" value={shellOpacity} min={0.05} max={1} step={0.05} onChange={setShellOpacity} />
       </Section>
 
-      <Section title="Export" summary={result ? "ready" : "waiting"}>
-        <button
-          style={btn}
-          disabled={!result}
-          onClick={() => result && downloadStl(result.base, "enclosure-base.stl")}
-        >Download base.stl</button>
-        <button
-          style={btn}
-          disabled={!result}
-          onClick={() => result && downloadStl(result.lid, "enclosure-lid.stl")}
-        >Download lid.stl</button>
-        <button
-          style={btn}
-          disabled={!result}
-          onClick={() => result && downloadStl(combineForPrint(result.base, result.lid), "enclosure-combined.stl")}
-        >Download combined.stl</button>
+      <Section title="Export" summary={print.layout ? "STL / 3MF" : "waiting"}>
+        <PrintPanel {...print} />
         <button
           style={{ ...btn, background: "#365b7a" }}
           onClick={() => {
@@ -315,7 +303,7 @@ export function Sidebar() {
               width: "100%",
               boxSizing: "border-box",
               resize: "vertical",
-              background: "#111",
+              background: "var(--inset)",
               color: "#ccc",
               border: "1px solid #333",
               borderRadius: 4,
@@ -327,20 +315,8 @@ export function Sidebar() {
         )}
       </Section>
 
-      <div style={{
-        ...statusStyle,
-        borderColor: error ? "#8b3333" : generating ? "#6b812d" : result ? "#2f6b4a" : "#373737",
-        color: error ? "#ffcaca" : generating ? "#dff59a" : result ? "#baf3cf" : "#aaa",
-      }}>
-        <span style={{
-          width: 8,
-          height: 8,
-          borderRadius: 999,
-          background: error ? "#e66" : generating ? "#d6e76f" : result ? "#39d27a" : "#777",
-        }} />
-        {error ? `Error: ${error}` : generating ? "Generating…" : result ? "Ready." : "Idle."}
       </div>
-    </div>
+    </aside>
   );
 }
 
@@ -371,6 +347,7 @@ function buildDebugSnapshot(input: {
       rotation: roundVec(item.rotation),
       flushFace: item.flushFace ?? null,
       fitClearance: item.fitClearance ?? null,
+      mounts: item.mounts,
       localAabb: roundAabb(item.kind === "import" ? item.mesh.aabb : primitiveAabb(item.primitive)),
       worldAabb: roundAabb(itemWorldAabb(item)),
       primitive: item.kind === "primitive" ? item.primitive : undefined,
@@ -430,7 +407,7 @@ function AddControls({ onImport, onPrimitive }: {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4 }}>
-        <button style={btn} disabled={Boolean(loadingFile)} onClick={() => fileRef.current?.click()}>
+        <button className="primary" disabled={Boolean(loadingFile)} onClick={() => fileRef.current?.click()}>
           {loadingFile ? "Loading…" : "+ Import…"}
         </button>
         <input
@@ -481,9 +458,9 @@ function ConnectionEditor({ connection, items, onChange, onRemove }: {
           type="text"
           value={connection.name}
           onChange={(e) => onChange({ name: e.target.value })}
-          style={{ flex: 1, ...sel, fontSize: 12 }}
+          style={{ flex: 1, minWidth: 0, ...sel, fontSize: 13 }}
         />
-        <button style={{ ...btn, marginLeft: "auto", background: "#833" }} onClick={onRemove}>×</button>
+        <button style={{ ...btn, marginLeft: "auto", background: "#833" }} aria-label={`Remove ${connection.name}`} onClick={onRemove}>×</button>
       </div>
       <div style={{ fontSize: 11, color: "#aaa", lineHeight: 1.4 }}>
         A: {endpointSummary(connection.a, items)}<br />
@@ -520,11 +497,11 @@ function ConnectionEditor({ connection, items, onChange, onRemove }: {
           <option value="round">round</option>
         </select>
       </div>
-      <NumField label={connection.shape === "round" ? "diameter" : "width"} value={connection.width} step={0.1} onChange={(v) => onChange({ width: v })} />
+      <NumField positive label={connection.shape === "round" ? "diameter" : "width"} value={connection.width} step={0.1} onChange={(v) => onChange({ width: v })} />
       {connection.shape === "rect" && (
-        <NumField label="height" value={connection.height} step={0.1} onChange={(v) => onChange({ height: v })} />
+        <NumField positive label="height" value={connection.height} step={0.1} onChange={(v) => onChange({ height: v })} />
       )}
-      <NumField label="pad" value={connection.clearance} step={0.1} onChange={(v) => onChange({ clearance: v })} />
+      <NumField nonnegative label="pad" value={connection.clearance} step={0.1} onChange={(v) => onChange({ clearance: v })} />
     </div>
   );
 }
@@ -587,7 +564,7 @@ function EndpointEditor({ label, endpoint, items, onChange }: {
       </label>
       <NumField label="u" value={endpoint.u} step={0.1} onChange={(v) => patch({ u: v })} />
       <NumField label="v" value={endpoint.v} step={0.1} onChange={(v) => patch({ v })} />
-      <NumField label="depth" value={endpoint.depth} step={0.1} onChange={(v) => patch({ depth: v })} />
+      <NumField positive label="depth" value={endpoint.depth} step={0.1} onChange={(v) => patch({ depth: v })} />
     </div>
   );
 }
@@ -623,6 +600,10 @@ function ItemCard({ item, overlapping }: { item: Item; overlapping: boolean }) {
   const items = useStore((s) => s.items);
   const params = useStore((s) => s.params);
   const [expanded, setExpanded] = useState(true);
+  const target = useStore(s => s.sidebarTarget?.itemId === item.id ? s.sidebarTarget : null);
+  useLayoutEffect(() => {
+    if (target) setExpanded(true);
+  }, [target]);
 
   const rotateBy = (axis: 0 | 1 | 2, deg: number) => {
     const next: Vec3 = [item.rotation[0], item.rotation[1], item.rotation[2]];
@@ -644,9 +625,10 @@ function ItemCard({ item, overlapping }: { item: Item; overlapping: boolean }) {
   };
 
   return (
-    <div style={{
+    <div id={`item-${item.id}`} tabIndex={-1} style={{
+      outline: target ? "2px solid #53e3de" : undefined,
       padding: 8,
-      background: "#222",
+      background: "var(--card)",
       borderRadius: 6,
       display: "flex",
       flexDirection: "column",
@@ -656,14 +638,15 @@ function ItemCard({ item, overlapping }: { item: Item; overlapping: boolean }) {
       <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
         <input
           type="text"
+          aria-label="Item name"
           value={item.name}
           onChange={(e) => renameItem(item.id, e.target.value)}
-          style={{ flex: 1, ...sel, fontSize: 12 }}
+          style={{ flex: 1, minWidth: 0, ...sel, fontSize: 13 }}
         />
-        <button style={smallBtn} onClick={() => setExpanded((v) => !v)}>{expanded ? "–" : "+"}</button>
-        <button style={{ ...smallBtn, background: "#833" }} onClick={() => removeItem(item.id)}>×</button>
+        <button style={smallBtn} aria-expanded={expanded} aria-label={`Toggle ${item.name}`} onClick={() => setExpanded((v) => !v)}>{expanded ? "–" : "+"}</button>
+        <button style={{ ...smallBtn, background: "#833" }} aria-label={`Remove ${item.name}`} onClick={() => removeItem(item.id)}>×</button>
       </div>
-      <div style={{ fontSize: 11, color: "#888" }}>
+      <div style={{ fontSize: 11, color: "#a3adbb" }}>
         {item.kind === "import" ? "imported" : item.primitive.kind}
         {" — "}
         {size.map((v) => v.toFixed(1)).join(" × ")} mm
@@ -686,6 +669,7 @@ function ItemCard({ item, overlapping }: { item: Item; overlapping: boolean }) {
               </div>
             </>
           )}
+          {(item.kind === "import" || item.primitive.kind === "box") && <MountEditor item={item} />}
           <div style={subheadStyle}>Position (mm)</div>
           <NumField label="x" value={item.position[0]} onChange={(v) => setItemPosition(item.id, [v, item.position[1], item.position[2]])} />
           <NumField label="y" value={item.position[1]} onChange={(v) => setItemPosition(item.id, [item.position[0], v, item.position[2]])} />
@@ -693,7 +677,7 @@ function ItemCard({ item, overlapping }: { item: Item; overlapping: boolean }) {
           <div style={subheadStyle}>Fit clearance override (mm)</div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 4, alignItems: "center" }}>
             <NumField
-              label="fit"
+              nonnegative label="fit"
               value={item.fitClearance ?? params.clearance}
               step={0.1}
               onChange={(v) => setItemFitClearance(item.id, v)}
@@ -752,9 +736,9 @@ function PrimitiveEditor({ item, onChange }: {
   if (p.kind === "box") {
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-        <NumField label="sx" value={p.size[0]} onChange={(v) => onChange({ ...p, size: [v, p.size[1], p.size[2]] })} />
-        <NumField label="sy" value={p.size[1]} onChange={(v) => onChange({ ...p, size: [p.size[0], v, p.size[2]] })} />
-        <NumField label="sz" value={p.size[2]} onChange={(v) => onChange({ ...p, size: [p.size[0], p.size[1], v] })} />
+        <NumField positive label="sx" value={p.size[0]} onChange={(v) => onChange({ ...p, size: [v, p.size[1], p.size[2]] })} />
+        <NumField positive label="sy" value={p.size[1]} onChange={(v) => onChange({ ...p, size: [p.size[0], v, p.size[2]] })} />
+        <NumField positive label="sz" value={p.size[2]} onChange={(v) => onChange({ ...p, size: [p.size[0], p.size[1], v] })} />
       </div>
     );
   }
@@ -772,8 +756,8 @@ function PrimitiveEditor({ item, onChange }: {
           <option value="z">Z</option>
         </select>
       </label>
-      <NumField label="r" value={p.radius} step={0.1} onChange={(v) => onChange({ ...p, radius: v })} />
-      <NumField label="h" value={p.height} onChange={(v) => onChange({ ...p, height: v })} />
+      <NumField positive label="r" value={p.radius} step={0.1} onChange={(v) => onChange({ ...p, radius: v })} />
+      <NumField positive label="h" value={p.height} onChange={(v) => onChange({ ...p, height: v })} />
     </div>
   );
 }
@@ -785,19 +769,33 @@ function Section({ title, summary, defaultOpen = true, children }: {
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  const target = useStore(s => s.sidebarTarget?.section === title ? s.sidebarTarget : null);
+  useLayoutEffect(() => {
+    if (!target) return;
+    setOpen(true);
+    const frame = requestAnimationFrame(() => {
+      const element = document.getElementById(target.itemId ? `item-${target.itemId}` : target.cutoutId ? `cutout-${target.cutoutId}` : `section-${title}`);
+      element?.focus({ preventScroll: true });
+      element?.scrollIntoView({ block: "start" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [target, title]);
   return (
-    <div style={sectionStyle}>
+    <section className="tool-section">
       <button
         type="button"
+        id={`section-${title}`}
+        aria-expanded={open}
+        aria-controls={`panel-${title}`}
         onClick={() => setOpen((v) => !v)}
-        style={sectionHeaderStyle}
+        className="section-header"
       >
-        <span style={{ color: "#9a8c76", fontSize: 10, width: 12 }}>{open ? "▾" : "▸"}</span>
-        <span style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: 1.4, color: "#c7bda9" }}>{title}</span>
-        {summary && <span style={sectionSummaryStyle}>{summary}</span>}
+        <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+        <strong>{title}</strong>
+        {summary && <span className="summary">{summary}</span>}
       </button>
-      {open && <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>{children}</div>}
-    </div>
+      <div id={`panel-${title}`} className="section-body" hidden={!open}>{children}</div>
+    </section>
   );
 }
 
@@ -815,198 +813,23 @@ function Slider({ label, value, min, max, step, onChange }: {
         step={step}
         value={value}
         onChange={(e) => onChange(parseFloat(e.target.value))}
-        style={{ gridColumn: "1 / span 2", accentColor: "#d89445" }}
+        style={{ gridColumn: "1 / span 2", accentColor: "var(--accent)" }}
       />
     </label>
   );
-}
-
-function NumField({ label, value, onChange, step = 0.5 }: {
-  label: string;
-  value: number;
-  onChange: (v: number) => void;
-  step?: number;
-}) {
-  const valueRef = useRef(value);
-  const holdDelayRef = useRef<number | null>(null);
-  const repeatRef = useRef<number | null>(null);
-  useEffect(() => {
-    valueRef.current = value;
-  }, [value]);
-  useEffect(() => () => {
-    if (holdDelayRef.current !== null) window.clearTimeout(holdDelayRef.current);
-    if (repeatRef.current !== null) window.clearInterval(repeatRef.current);
-  }, []);
-  const bump = (delta: number) => {
-    const base = Number.isFinite(valueRef.current) ? valueRef.current : 0;
-    const digits = Math.max(0, Math.ceil(-Math.log10(step)));
-    const next = Number((base + delta).toFixed(digits + 2));
-    valueRef.current = next;
-    onChange(next);
-  };
-  const stopRepeat = () => {
-    if (holdDelayRef.current !== null) {
-      window.clearTimeout(holdDelayRef.current);
-      holdDelayRef.current = null;
-    }
-    if (repeatRef.current !== null) {
-      window.clearInterval(repeatRef.current);
-      repeatRef.current = null;
-    }
-  };
-  const startRepeat = (delta: number) => (event: React.PointerEvent<HTMLButtonElement>) => {
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    stopRepeat();
-    bump(delta);
-    holdDelayRef.current = window.setTimeout(() => {
-      repeatRef.current = window.setInterval(() => bump(delta), 65);
-    }, 350);
-  };
-  return (
-    <label style={{ fontSize: 12, display: "grid", gridTemplateColumns: "24px 28px 1fr 28px", gap: 4, alignItems: "center" }}>
-      <span style={{ width: 14, color: "#aaa" }}>{label}</span>
-      <button
-        type="button"
-        style={stepBtn}
-        onPointerDown={startRepeat(-step)}
-        onPointerUp={stopRepeat}
-        onPointerCancel={stopRepeat}
-        onLostPointerCapture={stopRepeat}
-        onContextMenu={(event) => event.preventDefault()}
-        aria-label={`${label} decrease`}
-      >−</button>
-      <input
-        type="number"
-        aria-label={label}
-        step={step}
-        value={Number.isFinite(value) ? formatNumber(value, displayPrecision(step)) : ""}
-        onChange={(e) => {
-          const next = parseFloat(e.target.value);
-          if (Number.isFinite(next)) onChange(next);
-        }}
-        style={{
-          minWidth: 0,
-          background: "#111",
-          color: "#eee",
-          border: "1px solid #333",
-          borderRadius: 3,
-          padding: "5px 6px",
-          fontSize: 12,
-          appearance: "textfield",
-          MozAppearance: "textfield",
-        }}
-      />
-      <button
-        type="button"
-        style={stepBtn}
-        onPointerDown={startRepeat(step)}
-        onPointerUp={stopRepeat}
-        onPointerCancel={stopRepeat}
-        onLostPointerCapture={stopRepeat}
-        onContextMenu={(event) => event.preventDefault()}
-        aria-label={`${label} increase`}
-      >+</button>
-    </label>
-  );
-}
-
-function displayPrecision(step: number) {
-  if (!Number.isFinite(step) || step <= 0) return 3;
-  return Math.max(2, Math.min(4, Math.ceil(-Math.log10(step)) + 1));
-}
-
-function formatNumber(value: number, precision = 3) {
-  if (!Number.isFinite(value)) return "";
-  if (Math.abs(value) < 10 ** -precision) return "0";
-  return Number(value.toFixed(precision)).toString();
 }
 
 function Checkbox({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
     <label style={{ fontSize: 12, display: "flex", gap: 6, alignItems: "center" }}>
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} style={{ accentColor: "#d89445" }} />
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} style={{ accentColor: "var(--accent)" }} />
       {label}
     </label>
   );
 }
 
-const sidebarStyle: React.CSSProperties = {
-  padding: 16,
-  background: "linear-gradient(180deg, #171716 0%, #121211 100%)",
-  overflowY: "auto",
-  borderLeft: "1px solid #3b3328",
-  boxShadow: "inset 1px 0 0 rgba(255,255,255,0.03)",
-  display: "flex",
-  flexDirection: "column",
-  gap: 12,
-};
-const brandCardStyle: React.CSSProperties = {
-  padding: "13px 12px",
-  borderRadius: 12,
-  background: "linear-gradient(135deg, rgba(216,148,69,0.16), rgba(62,44,25,0.2))",
-  border: "1px solid rgba(216,148,69,0.22)",
-};
-const brandMarkStyle: React.CSSProperties = {
-  width: 34,
-  height: 34,
-  borderRadius: 10,
-  display: "grid",
-  placeItems: "center",
-  fontSize: 12,
-  fontWeight: 800,
-  color: "#23160b",
-  background: "linear-gradient(135deg, #ffc36b, #d89445)",
-  boxShadow: "0 8px 18px rgba(216,148,69,0.18)",
-};
-const brandPillStyle: React.CSSProperties = {
-  border: "1px solid rgba(255,195,107,0.22)",
-  borderRadius: 999,
-  padding: "3px 7px",
-  color: "#d7c8b0",
-  background: "rgba(0,0,0,0.18)",
-  fontSize: 10,
-};
-const sectionStyle: React.CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: 8,
-  padding: "10px 10px 12px",
-  borderRadius: 10,
-  background: "rgba(255,255,255,0.025)",
-  border: "1px solid rgba(255,255,255,0.055)",
-};
-const sectionHeaderStyle: React.CSSProperties = {
-  background: "transparent",
-  border: 0,
-  color: "#ddd",
-  padding: 0,
-  display: "grid",
-  gridTemplateColumns: "auto 1fr auto",
-  gap: 6,
-  alignItems: "center",
-  cursor: "pointer",
-  textAlign: "left",
-};
-const sectionSummaryStyle: React.CSSProperties = {
-  fontSize: 11,
-  color: "#84796a",
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
-};
-const statusStyle: React.CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 8,
-  padding: "8px 10px",
-  borderRadius: 10,
-  background: "rgba(18,18,17,0.92)",
-  border: "1px solid",
-  fontSize: 12,
-};
 const btn: React.CSSProperties = {
-  background: "linear-gradient(180deg, #2fb36f, #22965c)",
+  background: "var(--control)",
   color: "white",
   border: "1px solid rgba(255,255,255,0.08)",
   padding: "7px 10px",
@@ -1016,28 +839,17 @@ const btn: React.CSSProperties = {
   boxShadow: "0 1px 0 rgba(255,255,255,0.08) inset",
 };
 const smallBtn: React.CSSProperties = {
-  background: "#403d38",
+  background: "var(--control)",
   color: "white",
   border: "1px solid rgba(255,255,255,0.08)",
-  padding: "4px 6px",
+  padding: "6px",
   borderRadius: 6,
   cursor: "pointer",
   fontSize: 11,
 };
-const stepBtn: React.CSSProperties = {
-  background: "#34312d",
-  color: "#eee",
-  border: "1px solid #5c5144",
-  borderRadius: 6,
-  cursor: "pointer",
-  fontSize: 16,
-  lineHeight: 1,
-  minHeight: 28,
-  padding: 0,
-};
 const cardStyle: React.CSSProperties = {
   padding: 8,
-  background: "#24211d",
+  background: "var(--card)",
   border: "1px solid rgba(255,255,255,0.05)",
   borderRadius: 8,
   display: "flex",
@@ -1046,7 +858,7 @@ const cardStyle: React.CSSProperties = {
 };
 const subheadStyle: React.CSSProperties = {
   fontSize: 11,
-  color: "#888",
+  color: "#a3adbb",
   marginTop: 2,
 };
 const detailsStyle: React.CSSProperties = {
@@ -1056,7 +868,7 @@ const detailsStyle: React.CSSProperties = {
 };
 const summaryStyle: React.CSSProperties = {
   cursor: "pointer",
-  color: "#aaa",
+  color: "#abb5c2",
   fontSize: 11,
 };
 const warningStyle: React.CSSProperties = {
@@ -1069,9 +881,9 @@ const warningStyle: React.CSSProperties = {
   lineHeight: 1.35,
 };
 const sel: React.CSSProperties = {
-  background: "#111",
+  background: "var(--inset)",
   color: "#eee",
-  border: "1px solid #3d372f",
+  border: "1px solid var(--line)",
   borderRadius: 5,
   padding: "3px 5px",
   fontSize: 12,

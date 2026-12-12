@@ -7,7 +7,23 @@ export interface AABB {
 
 export type SnapPlacement = "both-y" | "both-x" | "+x" | "-x" | "+y" | "-y";
 
+export interface Pocket {
+  diameter: number;
+  depth: number;
+}
+
+export interface LidScrews {
+  insert?: Pocket;
+  recess?: Pocket;
+  sides: "x" | "y";
+  diameter: number;
+  pilot: number;
+  clearance: number;
+  depth: number;
+}
+
 export interface EnclosureParams {
+  screws?: LidScrews;
   /** Wall thickness on sides and lid (mm). */
   wall: number;
   /** Floor thickness below the component (mm). */
@@ -116,7 +132,20 @@ export type Primitive =
   | { kind: "box"; size: Vec3 }
   | { kind: "cylinder"; axis: CylinderAxis; radius: number; height: number };
 
+/** Four hole centers in the part's local XY plane, relative to its bounding box center. */
+export interface MountPattern {
+  pitchX: number;
+  pitchY: number;
+  offsetX: number;
+  offsetY: number;
+  height: number;
+  diameter: number;
+  bore: number;
+  through: boolean;
+}
+
 interface ItemBase {
+  mounts?: MountPattern;
   id: string;
   name: string;
   /** Translation applied after rotation (mm). */
@@ -158,6 +187,7 @@ export type Item = ImportItem | PrimitiveItem;
 
 /** Serialisable per-item payload handed to the worker. */
 export interface ItemRequest {
+  mounts?: MountPattern;
   id: string;
   position: Vec3;
   rotation: Vec3;
@@ -178,13 +208,26 @@ export interface GenerateRequest {
   connections?: Connection[];
 }
 
+export interface DesignCheck {
+  message: string;
+  target: { kind: "openings" | "parts"; ids: string[] }
+    | { kind: "posts"; id: string }
+    | { kind: "floor" | "roof" | "baseBosses" | "lidBosses" };
+}
+
 export interface GenerateResult {
+  warnings?: DesignCheck[];
+  collisions?: { a: string; b: string; approximate: boolean }[];
   base: MeshData;
   lid: MeshData;
   /** AABB of the complete generated shell, including local seam reinforcement. */
   outer: AABB;
   /** Nominal enclosure body before local seam reinforcement. */
   bodyOuter?: AABB;
+  /** Planar exterior before external screw bosses are added. */
+  wallOuter?: AABB;
+  /** Vertical extent of the tongue and matching recess in assembly coordinates. */
+  seam?: { bottom: number; top: number };
   /** Optional helper volumes for visual debugging in the viewer. */
   debug?: DebugMesh[];
 }

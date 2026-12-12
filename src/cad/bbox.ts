@@ -65,13 +65,24 @@ function eulerMatrix(rot: Vec3): number[] {
 
 /** AABB of a local AABB after rotating its 8 corners and translating. Conservative. */
 export function transformedAabb(local: AABB, rotation: Vec3, position: Vec3): AABB {
+  const corners: number[] = [];
+  for (let i = 0; i < 8; i++) {
+    corners.push(
+      (i & 1) ? local.max[0] : local.min[0],
+      (i & 2) ? local.max[1] : local.min[1],
+      (i & 4) ? local.max[2] : local.min[2],
+    );
+  }
+  return transformedBounds(corners, rotation, position);
+}
+
+/** Tight world bounds of packed XYZ points without copying the transformed mesh. */
+export function transformedBounds(points: ArrayLike<number>, rotation: Vec3, position: Vec3): AABB {
   const m = eulerMatrix(rotation);
   const min: Vec3 = [Infinity, Infinity, Infinity];
   const max: Vec3 = [-Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < 8; i++) {
-    const x = (i & 1) ? local.max[0] : local.min[0];
-    const y = (i & 2) ? local.max[1] : local.min[1];
-    const z = (i & 4) ? local.max[2] : local.min[2];
+  for (let i = 0; i < points.length; i += 3) {
+    const x = points[i], y = points[i + 1], z = points[i + 2];
     const rx = m[0] * x + m[1] * y + m[2] * z + position[0];
     const ry = m[3] * x + m[4] * y + m[5] * z + position[1];
     const rz = m[6] * x + m[7] * y + m[8] * z + position[2];

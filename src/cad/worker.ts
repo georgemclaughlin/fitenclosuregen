@@ -5,7 +5,10 @@ import type {
 } from "./types";
 import { faceAxisNum, faceSignNum } from "./types";
 import { buildEnclosureGeometry, cutoutBox, faceFrame } from "./shell";
-import { transformedAabb } from "./bbox";
+import { baseHole, screwCenters } from "./lidScrews";
+import { mountCenters, mountError } from "./mounts";
+import { thicknessWarnings } from "./designChecks";
+import { computeAabb, transformedAabb } from "./bbox";
 import {
   computeAccessPocket,
   computeCavityPocket,
@@ -762,8 +765,14 @@ function manualCutoutManifold(
   c: GenerateRequest["cutouts"][number],
   outer: AABB,
   wall: number,
+  splitZ: number,
+  floor: number,
 ): ManifoldInst | null {
   const bounds = cutoutBox(c, outer, wall);
+  // The solid lid can be thicker than the side wall. Stop at the split so
+  // an opening in a tall lid cannot cut through the opposite floor.
+  if (c.face === "+z") bounds.min[2] = splitZ - 0.01;
+  if (c.face === "-z") bounds.max[2] = outer.min[2] + floor + 0.01;
   if (!isPositive(bounds)) return null;
   if (c.shape === "rect") return boxFromAabb(M.Manifold, bounds);
 
@@ -1364,6 +1373,41 @@ function connectionManifolds(
   return { cavity, debug };
 }
 
+function componentCollisions(M: ManifoldNs, items: ItemRequest[], bounds: AABB[]) {
+  const collisions: NonNullable<GenerateResult["collisions"]> = [];
+  const overlaps = (a: AABB, b: AABB) =>
+    a.max.every((v, axis) => v > b.min[axis] && b.max[axis] > a.min[axis]);
+  // Delay CAD operations until both the item and its individual solid bounds overlap.
+  const shapes = new Map<number, { bounds: AABB; solid: () => ManifoldInst }[]>();
+  function solids(i: number) {
+    const cached = shapes.get(i);
+    if (cached) return cached;
+    const item = items[i];
+    const boxes = item.parts?.length ? item.parts.map(p => computeAabb(p.positions)) : [item.aabb];
+    const posed = boxes.filter(isPositive).map(box => {
+      let shape: ManifoldInst | undefined;
+      return {
+        bounds: transformedAabb(box, item.rotation, item.position),
+        solid: () => shape ??= applyPose(item.primitive ? buildPrimitive(M, item.primitive) :
+          boxFromAabb(M.Manifold, box), item.rotation, item.position),
+      };
+    });
+    shapes.set(i, posed);
+    return posed;
+  }
+  for (let i = 0; i < items.length; i++) {
+    for (let j = 0; j < i; j++) {
+      if (!overlaps(bounds[i], bounds[j])) continue;
+      if (solids(j).some(p => overlaps(p.bounds, bounds[i]) && solids(i).some(q =>
+        overlaps(p.bounds, q.bounds) && p.solid().intersect(q.solid()).volume() > 1e-6))) {
+        collisions.push({ a: items[j].id, b: items[i].id,
+          approximate: items[j].kind === "import" || items[i].kind === "import" });
+      }
+    }
+  }
+  return collisions;
+}
+
 export async function generate(req: GenerateRequest): Promise<GenerateResult> {
   const M = await getManifold();
   const { Manifold } = M;
@@ -1396,7 +1440,14 @@ export async function generate(req: GenerateRequest): Promise<GenerateResult> {
     perItemClearance.push(itemClearance);
     const worldAabb = transformedAabb(it.aabb, it.rotation, it.position);
     perItemAabb.push(worldAabb);
-    perItemSizingAabb.push(expandBox(worldAabb, Math.max(0, itemClearance - globalClearance)));
+    const sizing = expandBox(worldAabb, Math.max(0, itemClearance - globalClearance));
+    if (it.mounts) {
+      const error = mountError(it.mounts, it.aabb, it.rotation);
+      if (error) throw new Error(error);
+      // Reserve the requested air gap below the board, including global clearance.
+      sizing.min[2] = Math.min(sizing.min[2], worldAabb.min[2] - it.mounts.height + globalClearance);
+    }
+    perItemSizingAabb.push(sizing);
     const cacheKey = it.kind === "primitive"
       ? `${it.id}|prim|${it.flushFace}|${params.wall}|${JSON.stringify(it.primitive)}|${itemClearance}`
       : `${it.id}|imp|${it.flushFace}|${params.wall}|${it.meshVersion ?? 0}|${itemClearance}`;
@@ -1489,6 +1540,11 @@ export async function generate(req: GenerateRequest): Promise<GenerateResult> {
   });
   const reliefDebugBlocks: ManifoldInst[] = [];
   for (let i = 0; i < items.length; i++) {
+    if (items[i].mounts) {
+      const pocket = expandBox(perItemAabb[i], perItemClearance[i]);
+      pocket.min[2] = geom.inner.min[2];
+      cavityBlocks.push(boxFromAabb(Manifold, pocket));
+    }
     const cavity = perItemCavity[i];
     if (cavity) {
       cavityBlocks.push(cavity);
@@ -1629,11 +1685,16 @@ export async function generate(req: GenerateRequest): Promise<GenerateResult> {
       : Manifold.union(clippedCutoutManifolds);
     shell = shell.subtract(cutoutHull);
   }
+  const warnings = thicknessWarnings(req, geom);
   const manualCutouts: ManifoldInst[] = [];
-  for (const c of cutouts) {
-    const cutout = manualCutoutManifold(M, c, geom.outer, params.wall);
+  for (const [index, c] of cutouts.entries()) {
+    const cutout = manualCutoutManifold(M, c, geom.outer, params.wall, geom.splitZ, params.floor);
     if (cutout) {
-      manualCutouts.push(extendCutoutThroughReinforcement(M, cutout, c.face, geom.outer, reinforcedOuter));
+      const extended = extendCutoutThroughReinforcement(M, cutout, c.face, geom.outer, reinforcedOuter);
+      if (geom.snapTabs?.some(tab => extended.intersect(boxFromAabb(Manifold, tab)).volume() > 1e-6))
+        warnings.push({ target: { kind: "openings", ids: [c.id] },
+          message: `Cutout ${index+1} cuts into a snap tab. Move the opening or change the snap side.` });
+      manualCutouts.push(extended);
     }
   }
   const manualCutoutHull = unionAll(Manifold, manualCutouts);
@@ -1691,6 +1752,64 @@ export async function generate(req: GenerateRequest): Promise<GenerateResult> {
     lid = lid.subtract(cutoutHull);
   }
 
+  // Build posts after the access pockets so the cavity cannot erase the supports.
+  const posts: ManifoldInst[] = [];
+  const bores: ManifoldInst[] = [];
+  const floorZ = geom.inner.min[2];
+  for (const [index, item] of items.entries()) {
+    const m = item.mounts;
+    if (!m) continue;
+    const seat = perItemAabb[index].min[2];
+    const radius = m.diameter / 2;
+    for (const [x, y] of mountCenters(m, item.aabb, item.rotation, item.position)) {
+      if (x - radius < geom.inner.min[0] - 1e-6 || x + radius > geom.inner.max[0] + 1e-6 ||
+          y - radius < geom.inner.min[1] - 1e-6 || y + radius > geom.inner.max[1] + 1e-6)
+        throw new Error("Post crosses a wall. Move the pattern inward or remove flush placement.");
+      const cylinder = (r: number, bottom: number, top: number) =>
+        cylinderManifold(M, r, top - bottom, "z").translate([x, y, (top + bottom) / 2]);
+      const post = cylinder(radius, floorZ - Math.min(0.05, params.floor / 2), seat);
+      const conflicts = (solid: ManifoldInst) => post.intersect(solid).volume() > 1e-6;
+      if (posts.some(conflicts)) throw new Error("Mounting posts overlap. Adjust their positions.");
+      if (perItemAabb.some((box, j) => j !== index && conflicts(boxFromAabb(Manifold, expandBox(box, perItemClearance[j])))))
+        throw new Error("Post intersects another part or its clearance. Move the part or pattern.");
+      if (connectionBlocks.cavity.some(conflicts)) throw new Error("Post intersects a wire route. Move the pattern or route.");
+      if ((manualCutoutHull && conflicts(manualCutoutHull)) || (cutoutHull && conflicts(cutoutHull)))
+        throw new Error("Post intersects a cutout. Move the pattern or cutout.");
+      posts.push(post);
+      bores.push(cylinder(m.bore / 2, m.through ? geom.outer.min[2] - 1 : floorZ, seat + 0.01));
+    }
+  }
+  if (posts.length) base = Manifold.union([base, ...posts]).subtract(Manifold.union(bores));
+
+  let outer = reinforcedOuter;
+  if (params.screws) {
+    const screws = params.screws;
+    const bottom = reinforcedOuter.min[2], top = reinforcedOuter.max[2];
+    const hole = baseHole(screws);
+    const centers = screwCenters(screws, reinforcedOuter, geom.splitZ);
+    const baseBosses: ManifoldInst[] = [];
+    const lidBosses: ManifoldInst[] = [];
+    for (const [x, y] of centers) {
+      const cylinder = (diameter: number, lo: number, hi: number) =>
+        cylinderManifold(M, diameter / 2, hi - lo, "z").translate([x, y, (lo + hi) / 2]);
+      const envelope = cylinder(screws.diameter, bottom, top);
+      if ([cutoutHull, manualCutoutHull].some(cut => cut && envelope.intersect(cut).volume() > 1e-6))
+        throw new Error("A lid screw overlaps an opening. Switch screw sides or move the cutout.");
+      baseBosses.push(cylinder(screws.diameter, bottom, geom.splitZ)
+        .subtract(cylinder(hole.diameter, geom.splitZ - hole.depth, geom.splitZ + 1)));
+      let boss = cylinder(screws.diameter, geom.splitZ, top)
+        .subtract(cylinder(screws.clearance, geom.splitZ - 1, top + 1));
+      if (screws.recess) {
+        const { diameter, depth } = screws.recess;
+        boss = boss.subtract(cylinder(diameter, top - depth, top + 1));
+      }
+      lidBosses.push(boss);
+      outer = unionTwoAabbs(outer, manifoldAabb(envelope));
+    }
+    base = Manifold.union([base, ...baseBosses]);
+    lid = Manifold.union([lid, ...lidBosses]);
+  }
+
   const debug: DebugMesh[] = [];
   const fitDebug = unionAll(Manifold, fitDebugBlocks);
   if (fitDebug && fitDebug.numTri() > 0) {
@@ -1715,7 +1834,11 @@ export async function generate(req: GenerateRequest): Promise<GenerateResult> {
   const result: GenerateResult = {
     base: toMeshData(base),
     lid: toMeshData(lid),
-    outer: reinforcedOuter,
+    outer,
+    warnings,
+    collisions: componentCollisions(M, items, perItemAabb),
+    wallOuter: reinforcedOuter,
+    seam: { bottom: geom.splitZ, top: geom.grooveZMax },
     bodyOuter: geom.outer,
     debug,
   };

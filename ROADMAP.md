@@ -1,25 +1,32 @@
 # Roadmap
 
-The reliability, test isolation, dependency, initial-load, project persistence, and undo/redo work identified in the July 2026 review is implemented. The items below are intentionally deferred to the next product and maintainability phase.
+The editor now supports four-post PCB patterns, external lid screws with optional insert pockets and head recesses, a collapsible workspace, movement and rotation handles, face editing with adjustable snapping and rectangular fits to imported solids, a print preview, bed footprint checks, part overlap and local thickness checks, cutout and seam warnings, and named 3MF objects. The next priorities are physical fit and mounting.
+
+## Recommended next milestone
+
+Print a small test enclosure and check the seam, snap engagement, insert fit, head recess, and component clearance. Record the printer, material, slicer settings, and measured gaps. Use those observations when choosing tolerances for PCB mounts.
 
 ## Product features
 
 1. Mounting and retention
-   - PCB standoffs and screw bosses.
-   - Heat-set insert holes and configurable lid screws.
+   - Independently placed posts for irregular hole patterns and adjustable seating planes for underside components.
+   - Add tapered insert profiles and assembly-specific hardware presets after test prints.
    - Retention clips and simple component straps.
 
 2. Direct viewport editing
-   - Select and transform items in 3D.
-   - Place cutouts by clicking a shell face and resize them with handles.
-   - Show face-local dimensions and snap cutouts to imported connector bounds.
+   - Extend the two-point ruler with face-to-face distances and saved dimensions.
+   - Add individual part offsets to the exploded view for intricate assemblies.
+   - Add zoom and pan for closely spaced openings on small screens.
+   - Optionally keep an opening linked to a connector when its part moves.
+   - Support rounded rectangular and irregular connector profiles.
 
 3. Manufacturability checks
-   - Warn about thin remaining walls, cutout/lip collisions, insufficient snap skin, trapped components, and invalid dimensions.
-   - Optionally compare the combined layout against a configured printer bed.
+   - Refine imported-solid overlap checks with mesh intersections for closed models.
+   - Extend local thickness checks to rounded corners, automatic flush reliefs, and adjacent faces.
+   - Check insertion paths for trapped components.
+   - Extend the bed check to build height, brims, and excluded areas.
 
 4. Richer export
-   - Export 3MF with named base and lid objects and project metadata.
    - Include a compact dimensions and print-orientation report.
 
 ## Maintainability
@@ -33,8 +40,8 @@ The reliability, test isolation, dependency, initial-load, project persistence, 
 
 ## UI and accessibility polish
 
-1. Validate and clamp dimensions, radii, clearances, cutout sizes, and connection sizes before they reach CSG.
-2. Add accessible names to icon-only remove/collapse controls and `aria-expanded`/`aria-controls` to collapsible sections.
+1. Add linked limits for shell settings that depend on part dimensions.
+2. Improve keyboard navigation between the viewer, item editors, and export panel.
 3. Improve keyboard operation and visible focus states for item, cutout, connection, and numeric controls.
-4. Add inline validation messages instead of surfacing preventable parameter errors only in the global status strip.
-5. Improve narrow-screen editing with a resizable or collapsible viewer/sidebar split.
+4. Extend inline validation to geometry constraints that depend on multiple settings.
+5. Add a draggable divider for fine control of viewer and editor space.
