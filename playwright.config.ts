@@ -5,7 +5,9 @@ const origin = `http://127.0.0.1:${port}`;
 
 export default defineConfig({
   testDir: "./e2e",
-  timeout: 60_000,
+  // Hosted Linux runners render WebGL in software, especially costly for STEP imports.
+  timeout: process.env.CI ? 120_000 : 60_000,
+  expect: { timeout: process.env.CI ? 12_000 : 5_000 },
   retries: 0,
   reporter: "list",
   use: {

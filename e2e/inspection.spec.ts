@@ -14,6 +14,7 @@ async function sample(page: Page) {
 test("measure surfaces, switch to components, snap to real corners and escape", async ({ page }) => {
   const { x,y } = await sample(page);
   await button(page,"Measure").click();
+  await expect(page.getByRole("status", { name: "Measurement" })).toContainText("first point");
   const info = page.getByRole("status", { name: "Measurement" });
   await page.mouse.click(x,y);
   await expect(info).toContainText("second point");
@@ -94,6 +95,7 @@ test("slice the case and save a dimension in the project and report", async ({pa
   await page.screenshot({path:"e2e/screenshots/section.png"});
   await button(page,"Done").click();
   await button(page,"Measure").click();
+  await expect(page.getByRole("status", { name: "Measurement" })).toContainText("first point");
   await page.mouse.click(x,y);
   await page.mouse.click(x+70,y);
   await page.getByLabel("Dimension name").fill("Lid <width>");
@@ -110,5 +112,6 @@ test("slice the case and save a dimension in the project and report", async ({pa
   await expect(page.getByText("Autosaved locally")).toBeVisible();
   await page.reload();
   await button(page,"Measure").click();
+  await expect(page.getByRole("status", { name: "Measurement" })).toContainText("first point");
   await expect(page.getByText(/Saved dimensions/)).toBeVisible();
 });

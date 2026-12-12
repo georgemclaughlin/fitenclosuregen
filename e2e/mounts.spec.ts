@@ -29,6 +29,7 @@ test("inspect posts, undo, export the base and restore the pattern", async ({ pa
   const mesh = await downloadPart(page, "base");
   expect(meshContainsPoint(mesh, [20, 10, 0.5])).toBe(false);
   expect(meshContainsPoint(mesh, [22, 10, 5])).toBe(true);
+  await expect(page.getByText("Autosaved locally")).toBeVisible();
   await page.reload();
   await expect(toggle).toBeChecked();
   await expect(page.getByLabel("Drill through floor")).toBeChecked();

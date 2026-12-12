@@ -13,7 +13,7 @@ export type HandleMode = "translate" | "rotate";
 export function PartHandles({ item, pivot, mode }: {
   item: Item; pivot: RefObject<Group>; mode: HandleMode;
 }) {
-  const { camera, gl, scene, controls: orbit } = useThree();
+  const { camera, gl, scene, invalidate, controls: orbit } = useThree();
   const moveStep = useStore(s => s.moveStep);
   const rotateStep = useStore(s => s.rotateStep);
   useEffect(() => {
@@ -31,6 +31,9 @@ export function PartHandles({ item, pivot, mode }: {
     handles.setRotationSnap(MathUtils.degToRad(rotateStep));
     handles.attach(object);
     scene.add(handles.getHelper());
+    const redraw = () => invalidate();
+    handles.addEventListener("change", redraw);
+    redraw();
     const origin = object.position.clone();
     const initialRotation = object.quaternion.clone();
     const center = new Vector3(...aabbCenter(itemLocalAabb(item)));
@@ -38,6 +41,7 @@ export function PartHandles({ item, pivot, mode }: {
       object.position.copy(origin);
       object.quaternion.copy(initialRotation);
       orbit.enabled = true;
+      redraw();
     };
     const cancel = () => {
       if (!handles.dragging) return;
@@ -72,7 +76,9 @@ export function PartHandles({ item, pivot, mode }: {
       element.removeEventListener("pointercancel", cancel);
       window.removeEventListener("keydown", escape);
       window.removeEventListener("blur", cancel);
+      handles.removeEventListener("change", redraw);
       scene.remove(handles.getHelper());
+      redraw();
       handles.detach();
       // Three r169's dispose calls traverse on the controls instead of the helper.
       handles.disconnect();
@@ -83,6 +89,6 @@ export function PartHandles({ item, pivot, mode }: {
         for (const material of materials) material.dispose();
       });
     };
-  }, [camera, gl, scene, orbit, item, mode, pivot, moveStep, rotateStep]);
+  }, [camera, gl, scene, invalidate, orbit, item, mode, pivot, moveStep, rotateStep]);
   return null;
 }

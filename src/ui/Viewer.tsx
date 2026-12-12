@@ -662,6 +662,15 @@ function VirtualConnections() {
   );
 }
 
+// Announce the pick target only after the canvas has installed the raycast handler.
+function MeasurementReady({ parts, ready }: { parts: boolean; ready: (value: boolean | null) => void }) {
+  useLayoutEffect(() => {
+    ready(parts);
+    return () => ready(null);
+  }, [parts, ready]);
+  return null;
+}
+
 export function Viewer({ layout }: { layout: PrintLayout | null }) {
   const [mode, setMode] = useState<"assembly" | "base" | "print" | "exploded">("assembly");
   const [slice, setSlice] = useState<0 | 1 | 2 | null>(null);
@@ -670,6 +679,7 @@ export function Viewer({ layout }: { layout: PrintLayout | null }) {
   const [spacing, setSpacing] = useState(1);
   const [opacity, setOpacity] = useState<Record<string, number>>({});
   const [measuring, setMeasuring] = useState(false);
+  const [readyTarget, setReadyTarget] = useState<boolean | null>(null);
   const [partsOnly, setPartsOnly] = useState(false);
   const [snap, setSnap] = useState(false);
   // The canvas has its own React root. A pointer event can arrive before its
@@ -707,7 +717,7 @@ export function Viewer({ layout }: { layout: PrintLayout | null }) {
     if ((connectionPickActive || pick) && check) reveal(null);
     if (!hasItems) setOpacity({});
   }, [connectionPickActive, pick, opening, check, hasItems, reveal]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     setPoints([]);
   }, [result, measuring, partsOnly, mode, layout?.axis]);
   useEffect(() => {
@@ -802,7 +812,7 @@ export function Viewer({ layout }: { layout: PrintLayout | null }) {
             <small>Open slice · drag to orbit</small>
           </div>
           : measuring ? <>
-            <MeasureReadout points={points} />
+            {readyTarget === partsOnly && <MeasureReadout points={points} />}
             {mode === "assembly" && <SavedRulers points={points} parts={partsOnly} select={setPoints} />}
           </>
           : check ? <div className="readout issue" role="status"><span>Highlighted in red</span>{check.message}</div>
@@ -876,7 +886,7 @@ export function Viewer({ layout }: { layout: PrintLayout | null }) {
           {hoverPick ? `Click ${hoverPick.itemName} ${hoverPick.endpoint.face}` : "Hover a model surface"}
         </div>
       )}
-      <Canvas
+      <Canvas frameloop="demand"
         onPointerMissed={() => { if (!measuring && !check) reveal(null); }}
         camera={{ position: [80, -80, 80], fov: 45, near: 0.1, far: 5000, up: [0, 0, 1] }}
         onCreated={({ gl }) => { gl.localClippingEnabled = true; }}
@@ -942,7 +952,10 @@ export function Viewer({ layout }: { layout: PrintLayout | null }) {
             </>}
           </>}
         </group>
-        {measuring && <Ruler points={points} />}
+        {measuring && <>
+          <MeasurementReady parts={partsOnly} ready={setReadyTarget} />
+          <Ruler points={points} />
+        </>}
         {check && result && !generating && <CheckHighlight target={check.target} result={result} />}
         {!editing && <>
         <OrbitControls makeDefault />

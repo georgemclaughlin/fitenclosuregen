@@ -6,6 +6,7 @@ import type { AABB } from "../cad/types";
 
 // Keep the current orbit when a dimension changes during editing.
 export function FrameView({ bounds, request, inspection, spacing }: { bounds: AABB; request: number; inspection: boolean; spacing?: number }) {
+  const invalidate = useThree(s => s.invalidate);
   const camera = useThree(s => s.camera);
   const controls = useThree(s => s.controls);
   const framed = useRef<number>();
@@ -35,6 +36,7 @@ export function FrameView({ bounds, request, inspection, spacing }: { bounds: AA
     camera.updateProjectionMatrix();
     camera.lookAt(controls.target);
     framed.current = request;
-  }, [bounds, camera, controls, inspection, request, spacing]);
+    invalidate();
+  }, [bounds, camera, controls, inspection, request, spacing, invalidate]);
   return null;
 }
